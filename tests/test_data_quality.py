@@ -5,11 +5,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import requests
 
-from ci_scraper import news
+from ci_scraper import browser, news
 from ci_scraper.connectors import web_page
 from ci_scraper.connectors.base import Connector
 from ci_scraper.content import article_text, main_text, structured_prices
-from ci_scraper.errors import RobotsDisallowed, ScraperError
+from ci_scraper.errors import RobotsDisallowed, ScraperError, SiteRefused
 from ci_scraper.http import HttpClient
 from ci_scraper.registry import _REGISTRY, register
 from ci_scraper.runner import HEALTH_KEY, run_client, volume_warning
@@ -26,6 +26,18 @@ LONG = "A real paragraph about the product, its features and who it is for. " * 
 def fresh_caches(monkeypatch):
     monkeypatch.setattr(news, "_articles", {})
     monkeypatch.setattr(news, "_bad_hosts", set())
+    monkeypatch.setattr(news, "_blocked", {})
+    monkeypatch.setattr(news, "_browser_ready", True)
+    monkeypatch.setattr(browser, "fetch_browser_html", lambda *a, **k: pytest.fail("no browser in tests"))
+
+
+def _refused(status):
+    resp = requests.Response()
+    resp.status_code = status
+
+    def answer(url):
+        raise requests.HTTPError(response=resp)
+    return answer
 
 
 # ---- robots.txt ------------------------------------------------------------------------
@@ -77,6 +89,118 @@ def test_article_text_is_fetched_once_and_failures_are_harmless():
     assert news.fetch_article(broken, "https://down.example/1").text is None
     assert news.fetch_article(broken, "https://down.example/2").text is None
     assert len(broken.calls) == 1            # the host is not tried again
+
+
+def test_sites_that_refuse_us_are_skipped_for_later_runs():
+    http = FakeHttp(_refused(403))
+    assert news.fetch_article(http, "https://Paywall.example/1").text is None
+    assert news.fetch_article(http, "https://paywall.example/2").text is None
+    assert len(http.calls) == 1
+    today = datetime.now(timezone.utc).date().isoformat()
+    assert news.blocked_hosts() == {"paywall.example": today}
+
+    news.load_blocked_hosts({"paywall.example": today, "old.example": "2020-01-01"})
+    assert news.blocked_hosts() == {"paywall.example": today}      # old refusals are retried
+
+    rate_limited = FakeHttp(_refused(429))
+    news.fetch_article(rate_limited, "https://busy.example/1")
+    assert "busy.example" not in news.blocked_hosts()                # only skipped for this run
+
+
+def test_a_site_that_hides_robots_txt_is_refusing_us(monkeypatch):
+    monkeypatch.setattr(HttpClient, "_robots_cache", {"https://walled.example": False,
+                                                      "https://rules.example": Protego.parse("User-agent: *\nDisallow: /\n")})
+    http = HttpClient("ci-scraper/0.1", rate_limit_seconds=0)
+    with pytest.raises(SiteRefused, match="refuses automated access"):
+        http.before_request("https://walled.example/story")
+    assert news.fetch_article(http, "https://walled.example/story").text is None
+    assert news.fetch_article(http, "https://rules.example/story").text is None
+    assert list(news.blocked_hosts()) == ["walled.example"]    # a robots.txt rule is respected, not recorded
+
+
+def test_runner_keeps_refusing_sites_between_runs(tmp_path):
+    @register("t_news")
+    class News(Connector):
+        def fetch(self):
+            news.fetch_article(self.http, "https://paywall.example/a")
+            yield from ()
+
+    http = FakeHttp(_refused(403))
+    try:
+        c = cfg(sources=[{"id": "n", "type": "t_news"}])
+        state = LocalStateStore(tmp_path / "state")
+        run_client(c, [JsonlSink(tmp_path / "out")], state, http_factory=lambda *_: http)
+        news._articles.clear()
+        run_client(c, [JsonlSink(tmp_path / "out")], state, http_factory=lambda *_: http)
+    finally:
+        _REGISTRY.pop("t_news")
+    assert len(http.calls) == 1
+    assert list(state.get("acme", "_blocked_hosts")) == ["paywall.example"]
+
+
+SUCURI = ('<html><title>You are being redirected...</title><noscript>Javascript is required.</noscript>'
+          '<script>var sucuri_cloudproxy_js="";</script></html>')
+SHELL = '<html><title>News</title><body><app-root></app-root><script src="main.js"></script></body></html>'
+
+
+def _news_http(page):
+    http = FakeHttp(Resp(page.encode()))
+    http.before_request = lambda url: None
+    http.user_agent = "ci-scraper/test"
+    return http
+
+
+def test_bot_checks_count_as_refusals():
+    http = _news_http(SUCURI)
+    assert news.fetch_article(http, "https://guarded.example/1").text is None
+    assert news.fetch_article(http, "https://guarded.example/2").text is None
+    assert len(http.calls) == 1 and "guarded.example" in news.blocked_hosts()
+
+
+def test_articles_built_with_javascript_are_rendered(monkeypatch):
+    rendered = []
+    monkeypatch.setattr(browser, "fetch_browser_html", lambda url, **_: rendered.append(url) or f"<p>{LONG}</p>")
+    assert news.fetch_article(_news_http(SHELL), "https://spa.example/a").text == LONG.strip()
+    assert rendered == ["https://spa.example/a"]
+
+
+def test_without_a_browser_javascript_articles_are_skipped_quietly(monkeypatch):
+    tries = []
+
+    def missing(url, **_):
+        tries.append(url)
+        raise browser.BrowserUnavailable("no playwright")
+    monkeypatch.setattr(browser, "fetch_browser_html", missing)
+    http = _news_http(SHELL)
+    assert news.fetch_article(http, "https://spa.example/a").text is None
+    assert news.fetch_article(http, "https://spa.example/b").text is None
+    assert tries == ["https://spa.example/a"]          # not tried again for every article
+    assert news.blocked_hosts() == {}
+
+
+MSN = "https://www.msn.com/en-in/news/other/rival-cuts-prices/ar-AA1abcDE"
+
+
+def test_msn_articles_are_read_through_msn_and_keep_the_original_address():
+    detail = {"body": f"<p>{LONG}</p>", "publishedDateTime": "2026-11-17T17:32:39Z",
+              "sourceHref": "https://publisher.example/rival-cuts-prices"}
+    http = FakeHttp(Resp(payload=detail))
+    article = news.fetch_article(http, MSN)
+    assert http.calls == ["https://assets.msn.com/content/view/v2/Detail/en-in/AA1abcDE"]
+    assert article == (LONG.strip(), "2026-11-17T17:32:39+00:00", "https://publisher.example/rival-cuts-prices")
+
+
+def test_msn_without_text_follows_the_original_and_skips_videos():
+    page = f'<meta property="article:published_time" content="2026-11-10T00:00:00Z"><p>{LONG}</p>'.encode()
+    detail = {"body": "", "publishedDateTime": "2026-11-17T17:32:39Z", "sourceHref": "https://publisher.example/a"}
+    http = FakeHttp(lambda url: Resp(payload=detail) if "msn.com" in url else Resp(page))
+    article = news.fetch_article(http, MSN)
+    assert http.calls[-1] == "https://publisher.example/a"
+    assert article == (LONG.strip(), "2026-11-10T00:00:00+00:00", "https://publisher.example/a")
+
+    video = FakeHttp(Resp(b"<p>never read</p>"))
+    assert news.fetch_article(video, "https://www.msn.com/en-in/news/video/x/vi-AA1xyz") == news.Article()
+    assert video.calls == []
 
 
 def test_old_article_with_a_new_search_date_is_dropped():
@@ -136,6 +260,15 @@ def test_empty_js_page_is_retried_in_a_browser(monkeypatch):
     conn = _web(shell, render="http")
     assert list(conn.fetch()) == []          # an empty shell is reported, never stored
     assert "only 0 characters" in conn.warnings[0]
+
+
+def test_bot_checks_are_never_opened_in_a_browser(monkeypatch):
+    monkeypatch.setattr(web_page, "_fetch_browser_html", lambda *a, **k: pytest.fail("must not pass a bot check"))
+    cloudflare = ('<title>Just a moment...</title><script>window._cf_chl_opt={}</script>'
+                  '<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script>')
+    for page in (cloudflare, SUCURI):
+        with pytest.raises(ScraperError, match="block or captcha"):
+            list(_web(page).fetch())
 
 
 def test_browser_respects_robots(monkeypatch):

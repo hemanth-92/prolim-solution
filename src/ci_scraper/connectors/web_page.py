@@ -7,42 +7,16 @@ from typing import Iterator
 
 from bs4 import BeautifulSoup
 
+from ci_scraper.browser import fetch_browser_html as _fetch_browser_html
 from ci_scraper.config import ClientConfig, SourceConfig
 from ci_scraper.connectors.base import Connector
-from ci_scraper.content import MIN_TEXT, is_block_page, main_text, squash, structured_prices, visible_text
+from ci_scraper.content import (MIN_TEXT, is_block_page, is_challenge, main_text, squash, structured_prices,
+                                visible_text)
 from ci_scraper.errors import ConfigError, RobotsDisallowed, ScraperError
 from ci_scraper.models import Record
 from ci_scraper.registry import register
 
 RENDER_MODES = ("auto", "http", "browser")
-
-
-def _fetch_browser_html(url: str, *, user_agent: str, timeout_ms: int = 30000,
-                        wait_until: str = "networkidle") -> str:
-    """Render a JS-heavy page with Playwright (requires `pip install -e .[browser]`)."""
-    try:
-        from playwright.sync_api import Error, TimeoutError, sync_playwright
-    except ImportError as e:
-        raise ScraperError(
-            "this page needs a browser: `pip install -e .[browser]` and `playwright install chromium`"
-        ) from e
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            try:
-                page = browser.new_page(user_agent=user_agent)
-                resp = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
-                if resp is not None and resp.status >= 400:
-                    raise ScraperError(f"HTTP {resp.status} in the browser for {url}")
-                try:
-                    page.wait_for_load_state(wait_until, timeout=timeout_ms)
-                except TimeoutError:
-                    pass   # pages that keep polling never go idle; use what has rendered
-                return page.content()
-            finally:
-                browser.close()
-    except Error as e:
-        raise ScraperError(f"browser could not load {url}: {str(e).splitlines()[0]}") from e
 
 
 def _sha(text: str) -> str:
@@ -101,7 +75,12 @@ class WebPage(Connector):
         render = self.params.get("render", "auto")
         if render == "browser":
             return self._browser_page()
-        page = Page(self.http.get(self.params["url"]).content, self.params.get("selector"))
+        url = self.params["url"]
+        html = self.http.get(url).content
+        if is_challenge(html):
+            # A browser might pass the bot check; that is the site saying no, so we stop here.
+            raise ScraperError(f"{url} returned a block or captcha page")
+        page = Page(html, self.params.get("selector"))
         if render == "auto" and len(page.text) < MIN_TEXT and page.loads_scripts:
             try:
                 return self._browser_page()

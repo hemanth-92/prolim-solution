@@ -18,6 +18,9 @@ _BOILERPLATE = "nav, footer, [role=navigation], [role=contentinfo]"
 _BLOCKED = re.compile(
     r"access denied|just a moment|verify (that )?you are (a )?human|are you a robot|captcha|"
     r"unusual traffic|request (was )?blocked|enable javascript and cookies", re.I)
+# Script markers found only on bot-check pages (some services also add a script to normal
+# pages, hence the page-length test in is_challenge).
+_CHALLENGE = re.compile(r"sucuri_cloudproxy|_cf_chl_opt|_Incapsula_Resource|captcha-delivery\.com|px-captcha", re.I)
 _PRICE_IN_TEXT = re.compile(
     r"(?:[$€£¥₹₩₽₺₫฿₪₦]|\b(?:rs\.?|[A-Z]{3}))\s?\d|\d\s?(?:[€₽₫₺]|(?:USD|EUR|GBP|INR|AED|SAR|zł|kr)\b)")
 _CODES = "AED|AUD|BRL|CAD|CHF|CNY|EUR|GBP|IDR|INR|JPY|MXN|MYR|PHP|PLN|SAR|SEK|SGD|THB|TRY|USD|ZAR"
@@ -55,6 +58,20 @@ def price_mentions(text: str) -> list[str]:
 def is_block_page(text: str) -> bool:
     """A short page that only says "access denied" or asks for a captcha."""
     return len(text) < 1500 and bool(_BLOCKED.search(text))
+
+
+def is_challenge(html: bytes | str) -> bool:
+    """A bot check (Cloudflare, Sucuri, Imperva, DataDome, PerimeterX) or block page instead of
+    the page. A browser could pass some of them; the site is refusing automated access, so we stop."""
+    raw = html.decode("utf-8", "replace") if isinstance(html, bytes) else html
+    text = visible_text(BeautifulSoup(raw, "html.parser"))
+    return is_block_page(text) or (bool(_CHALLENGE.search(raw)) and len(text) < 1500)
+
+
+def needs_browser(html: bytes | str) -> bool:
+    """An empty page that builds its content with JavaScript."""
+    soup = BeautifulSoup(html, "html.parser")
+    return soup.find("script", src=True) is not None and len(visible_text(soup)) < MIN_TEXT
 
 
 def _json_scripts(soup: BeautifulSoup, mime: str) -> Iterator[Any]:
@@ -113,19 +130,22 @@ def structured_prices(soup: BeautifulSoup, text: str) -> list[str]:
     return sorted(found)[:MAX_PRICES]
 
 
+def utc_iso(value: Any) -> str | None:
+    """An ISO timestamp in UTC ("Z" and missing offsets read as UTC), or None if it is not one."""
+    try:
+        dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
+
+
 def article_date(html: bytes | str) -> str | None:
     """When the page itself says the article was published (ISO, UTC)."""
     soup = BeautifulSoup(html, "html.parser")
     values = [item.get("datePublished") for data in _json_scripts(soup, "application/ld+json") for item in _dicts(data)]
     meta = soup.find("meta", property="article:published_time")
     values.insert(0, meta.get("content") if meta else None)
-    for value in values:
-        try:
-            dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
-    return None
+    return next((d for d in map(utc_iso, values) if d), None)
 
 
 def article_text(html: bytes | str) -> str | None:

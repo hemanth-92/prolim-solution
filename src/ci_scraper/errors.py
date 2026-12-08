@@ -17,3 +17,7 @@ class MissingDependency(ScraperError):
 
 class RobotsDisallowed(ScraperError):
     """robots.txt disallows fetching the URL."""
+
+
+class SiteRefused(RobotsDisallowed):
+    """The site will not even show us robots.txt (HTTP 401/403): it refuses automated access."""

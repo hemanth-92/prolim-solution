@@ -10,6 +10,7 @@ from itertools import islice
 from statistics import median
 from typing import Any, Callable
 
+from ci_scraper import news
 from ci_scraper.config import ClientConfig, SourceConfig
 from ci_scraper.errors import ConfigError, RobotsDisallowed
 from ci_scraper.http import HttpClient
@@ -102,6 +103,7 @@ def validate_sources(cfg: ClientConfig) -> None:
 
 HEALTH_KEY = "_health"     # state entry holding each source's recent item counts
 HEALTH_RUNS = 10
+BLOCKED_HOSTS_KEY = "_blocked_hosts"   # news sites that refused us, so they are skipped for a while
 
 
 def volume_warning(fetched: int | None, history: list[int]) -> str | None:
@@ -152,6 +154,8 @@ def run_client(
     )
 
     health = state_store.get(client_id, HEALTH_KEY)
+    blocked = state_store.get(client_id, BLOCKED_HOSTS_KEY)
+    news.load_blocked_hosts(blocked)
     for source in select_sources(cfg, frequency, source_ids):
         t0 = time.monotonic()
         result = SourceResult(source.id, source.type, source.competitor, "ok")
@@ -195,6 +199,9 @@ def run_client(
     if not dry_run:
         if limit is None and health:
             state_store.set(client_id, HEALTH_KEY, health)
+        # A site's refusal is a fact about the site, so it is kept even after a --limit run.
+        if news.blocked_hosts() != blocked:
+            state_store.set(client_id, BLOCKED_HOSTS_KEY, news.blocked_hosts())
         for sink in sinks:
             sink.log_run(summary.to_dict())
     return summary

@@ -11,7 +11,7 @@ from protego import Protego
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from ci_scraper.errors import RobotsDisallowed
+from ci_scraper.errors import RobotsDisallowed, SiteRefused
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +88,9 @@ class HttpClient:
     def before_request(self, url: str) -> None:
         """robots check + throttle; call this before any non-requests fetch (e.g. a browser)."""
         if self.respect_robots and not self.allowed(url):
+            parts = urlsplit(url)
+            if self._robots_cache.get(f"{parts.scheme}://{parts.netloc}") is False:
+                raise SiteRefused(f"{parts.netloc} refuses automated access (robots.txt answered 401/403)")
             raise RobotsDisallowed(f"robots.txt disallows {url}")
         self._throttle(urlsplit(url).netloc)
 

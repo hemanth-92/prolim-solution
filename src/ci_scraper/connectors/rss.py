@@ -93,6 +93,7 @@ class RssFeed(Connector):
                     or (source.get("title") if hasattr(source, "get") else None),
                     "feed_title": feed_title,
                     "article_text": article.text,
+                    "original_url": article.url,
                 },
                 url=link,
             )
