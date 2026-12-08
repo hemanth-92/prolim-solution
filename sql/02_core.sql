@@ -107,7 +107,9 @@ SELECT
     ANY_VALUE(SOURCE_TYPE)                                  AS SOURCE_TYPE,
     MIN(FIRST_SEEN_AT)                                      AS FIRST_SEEN_AT,
     MAX(LAST_SEEN_AT)                                       AS LAST_SEEN_AT,
-    MAX(PAYLOAD:article_text::STRING)                       AS ARTICLE_TEXT
+    MAX(PAYLOAD:article_text::STRING)                       AS ARTICLE_TEXT,
+    -- The publisher's own address, which differs from ARTICLE_URL when the search linked to a copy (MSN).
+    COALESCE(MAX(PAYLOAD:original_url::STRING), RECORD_KEY) AS ORIGINAL_URL
 FROM CORE.RECORD_VERSIONS
 WHERE RECORD_TYPE = 'news' AND IS_LATEST
 GROUP BY CLIENT_ID, COMPETITOR, RECORD_KEY;
