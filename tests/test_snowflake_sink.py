@@ -1,0 +1,170 @@
+"""Offline tests for the Snowflake sink and env-based connection params (no network)."""
+
+import json
+
+import pytest
+
+from ci_scraper.errors import ScraperError
+from ci_scraper.models import Record
+from ci_scraper.sinks.snowflake import SnowflakeSink, backfill_client_dir
+from ci_scraper.snowflake_conn import connection_params
+
+
+class FakeCursor:
+    def __init__(self, conn):
+        self.conn = conn
+        self._last = None
+
+    def execute(self, sql, params=None):
+        self.conn.statements.append((sql.strip(), params))
+        self._last = sql.strip()
+        if self._last.startswith("PUT"):
+            # Snowflake gzips the file; capture what was uploaded for assertions.
+            local = self._last.split("'")[1].removeprefix("file://")
+            with open(local, encoding="utf-8") as f:
+                self.conn.uploaded.append([json.loads(line) for line in f])
+        return self
+
+    def fetchone(self):
+        name = self._last.split("'")[1].rsplit("/", 1)[1]
+        return (name, name + ".gz", 1, 1, 1, 1, "GZIP", "UPLOADED", "")
+
+    def fetchall(self):
+        if self._last.startswith("SELECT DISTINCT RUN_ID"):
+            return [(r,) for r in self.conn.loaded_runs]
+        n = len(self.conn.uploaded[-1]) if self.conn.uploaded else 0
+        if self.conn.already_loaded:
+            return [("Copy executed with 0 files processed.",)]
+        return [("records/x.jsonl.gz", "LOADED", n, n, 1, 0, None, None, None, None)]
+
+    def close(self):
+        pass
+
+
+class FakeConn:
+    def __init__(self, already_loaded=False):
+        self.statements, self.uploaded = [], []
+        self.already_loaded = already_loaded
+        self.loaded_runs = []
+        self.closed = False
+
+    def cursor(self):
+        return FakeCursor(self)
+
+    def close(self):
+        self.closed = True
+
+
+def _record(i, source="news_x"):
+    return Record("acme", source, "bing_news", "rival", "news", f"k{i}",
+                  {"title": f"t{i}"}, url=f"https://e/{i}").finalize("20261120T000000-abcd")
+
+
+def test_write_puts_one_file_per_source_and_copies_it():
+    conn = FakeConn()
+    sink = SnowflakeSink(conn)
+    assert sink.write([_record(1), _record(2)]) == 2
+
+    put, copy = conn.statements[0][0], conn.statements[1][0]
+    assert put.startswith("PUT 'file://") and "@RAW.LANDING/records/acme/" in put
+    assert "20261120T000000-abcd__news_x.jsonl" in put
+    assert copy.startswith("COPY INTO RAW.RECORDS")
+    assert "FILES = ('20261120T000000-abcd__news_x.jsonl.gz')" in copy
+    assert [r["record_key"] for r in conn.uploaded[0]] == ["k1", "k2"]
+    assert conn.uploaded[0][0]["content_hash"]
+    sink.close()
+    assert conn.closed
+
+
+def test_write_empty_is_noop_and_reload_reports_zero():
+    conn = FakeConn(already_loaded=True)
+    sink = SnowflakeSink(conn)
+    assert sink.write([]) == 0 and conn.statements == []
+    assert sink.write([_record(1)]) == 0
+
+
+def test_log_run_merges_on_run_id():
+    conn = FakeConn()
+    SnowflakeSink(conn).log_run({"run_id": "r1", "client_id": "acme", "total_records": 5})
+    sql, params = conn.statements[0]
+    assert sql.startswith("MERGE INTO RAW.RUNS") and "WHEN NOT MATCHED" in sql
+    assert json.loads(params[0])["run_id"] == "r1"
+
+
+def test_backfill_loads_run_files_and_runs_log(tmp_path):
+    d = tmp_path / "acme"
+    d.mkdir()
+    (d / "r1.jsonl").write_text(_record(1).to_json() + "\n", encoding="utf-8")
+    (d / "_runs.jsonl").write_text(json.dumps({"run_id": "r1", "client_id": "acme"}) + "\n",
+                                   encoding="utf-8")
+    conn = FakeConn()
+    assert backfill_client_dir(SnowflakeSink(conn), d) == (1, 1, 1)
+    assert sum(s.startswith("PUT") for s, _ in conn.statements) == 1  # _runs.jsonl not staged
+
+
+def test_backfill_skips_runs_already_in_snowflake(tmp_path):
+    d = tmp_path / "acme"
+    d.mkdir()
+    (d / "r1.jsonl").write_text(_record(1).to_json() + "\n", encoding="utf-8")
+    (d / "r2.jsonl").write_text(_record(2).to_json() + "\n", encoding="utf-8")
+    conn = FakeConn()
+    conn.loaded_runs = ["r1"]  # e.g. loaded live by `run --snowflake`
+    files, rows, _ = backfill_client_dir(SnowflakeSink(conn), d)
+    assert (files, rows) == (1, 1)
+    puts = [s for s, _ in conn.statements if s.startswith("PUT")]
+    assert len(puts) == 1 and "r2.jsonl" in puts[0]
+
+
+def test_connection_params_prefer_key_pair(monkeypatch, tmp_path):
+    key = tmp_path / "k.p8"
+    key.write_text("x")
+    for k, v in {"SNOWFLAKE_ACCOUNT": "ORG-ACC", "SNOWFLAKE_USER": "u",
+                 "SNOWFLAKE_PRIVATE_KEY_PATH": str(key), "SNOWFLAKE_PASSWORD": "pw",
+                 "SNOWFLAKE_WAREHOUSE": "WH", "SNOWFLAKE_DATABASE": "DB"}.items():
+        monkeypatch.setenv(k, v)
+    p = connection_params()
+    assert p["authenticator"] == "SNOWFLAKE_JWT" and p["private_key_file"] == str(key)
+    assert "password" not in p
+    assert p["warehouse"] == "WH" and p["database"] == "DB"
+
+
+def test_connection_params_errors(monkeypatch, tmp_path):
+    for k in ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_PRIVATE_KEY_PATH", "SNOWFLAKE_PASSWORD"):
+        monkeypatch.delenv(k, raising=False)
+    with pytest.raises(ScraperError, match="SNOWFLAKE_ACCOUNT"):
+        connection_params()
+    monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "a")
+    monkeypatch.setenv("SNOWFLAKE_USER", "u")
+    monkeypatch.setenv("SNOWFLAKE_PRIVATE_KEY_PATH", str(tmp_path / "missing.p8"))
+    with pytest.raises(ScraperError, match="Private key not found"):
+        connection_params()
+
+
+def test_sf_enrich_calls_refresh_with_cost_guard(monkeypatch, capsys):
+    import ci_scraper.snowflake_conn as sc
+    from ci_scraper import cli
+
+    calls = []
+
+    class Cur:
+        def execute(self, sql, params=None):
+            calls.append((sql, params))
+            return self
+
+        def fetchone(self):
+            return (json.dumps({"refresh_id": "x", "review_ai": 5, "news_ai": 2}),)
+
+    class Conn:
+        def cursor(self):
+            return Cur()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(sc, "connect", lambda **_: Conn())
+    assert cli.main(["sf-enrich", "--max-rows", "50", "--weeks", "4"]) == 0
+    assert ("CALL ENRICHED.REFRESH(%s, %s)", (50, 4)) in calls
+    assert "review_ai=5" in capsys.readouterr().out

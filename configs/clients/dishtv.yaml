@@ -1,0 +1,165 @@
+# Dish TV India: competitor tracking.
+# The client's own brands (Dish TV, d2h, Watcho) are deliberately not collected;
+# this config covers DTH competitors, the free alternative and streaming substitutes.
+# Sources are generated from each competitor's keywords and app ids (auto_sources).
+client:
+  id: dishtv
+  name: Dish TV India
+  domain: dth_tv_india
+  country: in
+  language: en
+  own_brands:          # named in dashboards/benchmarks; not scraped (historical data only)
+    - {id: dishtv, name: Dish TV}
+    - {id: watcho, name: Watcho}
+  keywords:            # market-level news
+    - DTH India
+    - TRAI DTH
+    - DTH operators
+    - DTH subscribers
+    - DTH tariff
+    - pay TV subscribers
+    - set-top box India
+
+defaults:
+  rate_limit_seconds: 2
+  frequency: daily
+
+auto_sources:
+  news: true
+  news_provider: bing_news
+  store_reviews: true
+  store_stats: true
+  review_count: 200         # Play page size
+  review_days: 183          # keep 6 months of store reviews; first run backfills the window
+  review_max: 40000         # safety cap per app per run (Play); the Airtel app alone is ~23k in 6 months
+  review_languages: [hi, ta, te]   # Play serves one language at a time; English comes from client.language
+  search_trends: true       # share of search: Google Trends, all competitors on one scale
+  trends_timeframe: today 3-m
+
+competitors:
+  - id: tata_play
+    name: Tata Play
+    group: direct
+    website: https://www.tataplay.com
+    keywords: [Tata Play, Tata Sky, Tata Play Binge, Tata Play Smart, Tata Play Fiber]
+    apps: {google_play: com.ryzmedia.tatasky, app_store: "385090000"}
+
+  - id: airtel_dth
+    name: Airtel Digital TV
+    group: direct
+    website: https://www.airtel.in/dth
+    keywords: [Airtel Digital TV, Airtel DTH, Airtel Xstream, Airtel IPTV]
+    site_keywords: [dth, iptv, xstream]   # airtel.in also sells mobile and broadband
+    search_term: Airtel DTH   # what people actually search (Google Trends)
+    # The Airtel app covers mobile, broadband and DTH, so its reviews are not DTH-only.
+    apps: {google_play: com.myairtelapp, app_store: "543184334"}
+
+  - id: sun_direct
+    name: Sun Direct
+    group: direct
+    website: https://www.sundirect.in
+    keywords: [Sun Direct, Sun Direct DTH, Sun Direct GO]
+    apps: {google_play: com.sundirect.sundth, app_store: "1475782555"}
+
+  - id: dd_free_dish
+    name: DD Free Dish
+    group: free_alternative
+    keywords: [DD Free Dish, Free Dish, Prasar Bharati DTH]
+
+  - id: jiotv
+    name: JioTV
+    group: substitute
+    keywords: [JioTV, JioTV Plus, Jio set-top box, JioHotstar]
+    apps: {google_play: com.jio.jioplay.tv, app_store: "1060965205"}
+
+# Hand-written extras: pages to watch for changes.
+sources:
+  - id: web_tata_play_home
+    type: web_page
+    competitor: tata_play
+    frequency: weekly
+    params: {url: "https://www.tataplay.com/"}
+  - id: web_sun_direct_home
+    type: web_page
+    competitor: sun_direct
+    frequency: weekly
+    params: {url: "https://www.sundirect.in/"}
+
+  # Pricing pages (checked daily; a record is only emitted when the page text changes).
+  # Plans/prices are extracted by Cortex into ENRICHED.PRICE_POINTS.
+  # Not covered yet: Sun Direct (JS-only site, needs a browser fetch), JioTV/AirFiber
+  # (prices not in the HTML; plans page returns 403), DD Free Dish (free-to-air).
+  - id: web_tata_play_packs
+    type: web_page
+    competitor: tata_play
+    frequency: daily
+    params: {url: "https://www.tataplay.com/explore/set-top-boxes-packs/dth-packages"}
+  - id: web_tata_play_broadcaster_packs
+    type: web_page
+    competitor: tata_play
+    frequency: daily
+    params: {url: "https://www.tataplay.com/explore/set-top-boxes-packs/broadcaster-packs"}
+  - id: web_airtel_dth_hindi_packs
+    type: web_page
+    competitor: airtel_dth
+    frequency: daily
+    params: {url: "https://www.airtel.in/plans/dth/hindi-channels"}
+  - id: web_airtel_dth_tamil_packs
+    type: web_page
+    competitor: airtel_dth
+    frequency: daily
+    params: {url: "https://www.airtel.in/plans/dth/tamil-channels"}
+  - id: web_airtel_dth_telugu_packs
+    type: web_page
+    competitor: airtel_dth
+    frequency: daily
+    params: {url: "https://www.airtel.in/plans/dth/telugu-channels"}
+
+  # The same pages' past prices, from the Internet Archive.
+  - id: price_history_tata_play_packs
+    type: web_archive
+    competitor: tata_play
+    frequency: weekly
+    params: {url: "https://www.tataplay.com/explore/set-top-boxes-packs/dth-packages"}
+  - id: price_history_tata_play_broadcaster_packs
+    type: web_archive
+    competitor: tata_play
+    frequency: weekly
+    params: {url: "https://www.tataplay.com/explore/set-top-boxes-packs/broadcaster-packs"}
+  - id: price_history_airtel_dth_hindi_packs
+    type: web_archive
+    competitor: airtel_dth
+    frequency: weekly
+    params: {url: "https://www.airtel.in/plans/dth/hindi-channels"}
+  - id: price_history_airtel_dth_tamil_packs
+    type: web_archive
+    competitor: airtel_dth
+    frequency: weekly
+    params: {url: "https://www.airtel.in/plans/dth/tamil-channels"}
+  - id: price_history_airtel_dth_telugu_packs
+    type: web_archive
+    competitor: airtel_dth
+    frequency: weekly
+    params: {url: "https://www.airtel.in/plans/dth/telugu-channels"}
+
+  # Regulator / industry (market-level). The RSS items flow through news enrichment
+  # (relevance, topics, sentiment) into the weekly market summary and the AI market brief.
+  - id: trai_rss_broadcasting
+    type: rss_feed
+    competitor: market
+    frequency: daily
+    params:
+      url: "https://www.trai.gov.in/rss.xml"
+      keywords: [DTH, broadcasting, broadcaster, broadcasters, cable TV, television, pay TV, set top box, DPO, DPOs, MSO, FAST]
+      exclude_keywords: [Consumer Education Workshop, Consumer Awareness Program]   # TRAI event listings
+      max_items: 100
+  - id: web_trai_press_releases
+    type: web_page
+    competitor: market
+    frequency: daily
+    params: {url: "https://www.trai.gov.in/notifications/press-release"}
+  - id: web_trai_performance_reports
+    type: web_page
+    competitor: market
+    frequency: weekly
+    params: {url: "https://www.trai.gov.in/release-publication/reports/performance-indicators-reports"}

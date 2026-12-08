@@ -1,0 +1,61 @@
+# Generalized Competitive Intelligence Client Template
+# Copy this file to <client_id>.yaml (without the leading '_') or generate one with:
+#   ci-scraper init-client --name "Your Client" --domain "Your Industry" --competitor "Rival:kw1,kw2|https://rival.com/pricing"
+client:
+  id: example_client
+  name: Example Client
+  domain: b2b_saas
+  country: us
+  language: en
+  currency: USD
+  own_brands:
+    - {id: example_client, name: Example Client}
+  keywords:                  # Market-level news keywords
+    - industry market trends
+    - sector regulation
+  # exclude_keywords: [job openings]   # drop market news containing any of these words
+
+taxonomy:                    # Synced automatically to Snowflake ENRICHED.TAXONOMY
+  industry_context: "B2B SaaS software market"
+  review_topics: [pricing, billing and payments, customer service, app or website experience, product quality, delivery or onboarding, offers and plans, other]
+  review_aspects: [price, customer service, app, product quality]
+  news_topics: [product launch, pricing and offers, customer numbers, financial results, partnership, regulation, leadership, technology, legal, other]
+
+defaults:
+  rate_limit_seconds: 2
+  frequency: daily
+
+auto_sources:
+  news: true
+  news_provider: bing_news
+  news_max_age_days: 90      # ignore older articles
+  news_full_text: true       # also fetch each new article's text (where robots.txt allows)
+  store_reviews: true
+  # review_languages: [es, fr]   # extra Google Play review languages besides client.language
+  store_stats: true
+  review_days: 183           # optional: keep N days of store reviews (first run backfills them)
+  review_max: 20000          # optional: safety cap on Play reviews per app per run
+  pricing_pages: true       # Auto-tracks competitors[].pricing_urls
+  price_history: true       # past prices of those pages, from the Internet Archive
+  price_history_years: 3
+  new_pages: true           # weekly search of each competitor's website for new pricing, offer and product pages
+  # new_pages_words: [loans, cards]   # industry words that mark a product page
+  search_trends: true
+  trends_timeframe: today 3-m
+
+competitors:
+  - id: competitor_a
+    name: Competitor A
+    group: direct
+    website: https://competitor-a.example
+    keywords: [Competitor A, Competitor A Pro]
+    # For brand names that are also ordinary words:
+    # require_keywords: [software, CRM]    # news must also contain one of these
+    # exclude_keywords: [football]         # drop news containing any of these
+    pricing_urls:
+      - https://competitor-a.example/pricing
+    # site_keywords: [insurance]   # for groups selling many things: only pages with this word in the address
+    pricing_render: auto     # auto | http | browser (auto uses Playwright only when the page is empty without it)
+    apps:
+      google_play: com.competitora.app
+      app_store: "123456789"

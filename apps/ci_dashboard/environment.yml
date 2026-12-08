@@ -1,0 +1,13 @@
+name: ci_dashboard
+channels:
+  - snowflake
+dependencies:
+  # Warehouse runtime (conda, Snowflake Anaconda channel). Pinned to the versions the app is
+  # tested with locally:  pip install -e .[dashboard]
+  # No "python" entry: the runtime provides Python 3.11, and "python=3.11" is not a package in
+  # the channel ("Packages not found: python==3.11"). Verified this set resolves in Snowflake
+  # with a temporary Python UDF using the same PACKAGES list.
+  - streamlit=1.52.2
+  - altair=6.3.0
+  - pandas=2.3.3
+  - snowflake-snowpark-python

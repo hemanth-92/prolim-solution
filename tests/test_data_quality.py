@@ -1,0 +1,216 @@
+"""Offline tests for what keeps collected data fresh, relevant and complete, for any client."""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+import requests
+
+from ci_scraper import news
+from ci_scraper.connectors import web_page
+from ci_scraper.connectors.base import Connector
+from ci_scraper.content import article_text, main_text, structured_prices
+from ci_scraper.errors import RobotsDisallowed, ScraperError
+from ci_scraper.http import HttpClient
+from ci_scraper.registry import _REGISTRY, register
+from ci_scraper.runner import HEALTH_KEY, run_client, volume_warning
+from ci_scraper.sinks.jsonl import JsonlSink
+from ci_scraper.state import LocalStateStore
+from protego import Protego
+
+from test_pipeline import FakeHttp, Resp, cfg, fake_factory, make, source
+
+LONG = "A real paragraph about the product, its features and who it is for. " * 8
+
+
+@pytest.fixture(autouse=True)
+def fresh_caches(monkeypatch):
+    monkeypatch.setattr(news, "_articles", {})
+    monkeypatch.setattr(news, "_bad_hosts", set())
+
+
+# ---- robots.txt ------------------------------------------------------------------------
+
+def test_robots_wildcards_are_honoured(monkeypatch):
+    rules = Protego.parse("User-agent: *\nDisallow: /*/rss/*\n")
+    monkeypatch.setattr(HttpClient, "_robots_cache", {"https://x.example": rules})
+    http = HttpClient("ci-scraper/0.1", rate_limit_seconds=0)
+    assert not http.allowed("https://x.example/in/rss/reviews")
+    assert http.allowed("https://x.example/lookup?id=1")
+
+
+# ---- news ------------------------------------------------------------------------------
+
+def _feed(*items):
+    body = "".join(
+        f"<item><title>{t}</title><link>https://n.example/{i}</link><guid>{i}</guid><pubDate>"
+        f"{(datetime.now(timezone.utc) - timedelta(days=d)).strftime('%a, %d %b %Y %H:%M:%S GMT')}</pubDate></item>"
+        for i, t, d in items)
+    return f'<?xml version="1.0"?><rss version="2.0"><channel><title>F</title>{body}</channel></rss>'.encode()
+
+
+def test_bing_merges_both_searches_and_drops_old_and_unrelated():
+    default = _feed(("a", "Rival cuts prices", 3), ("b", "Rival history", 900))
+    month = _feed(("a", "Rival cuts prices", 3), ("c", "Rival signs deal", 5), ("d", "Arrivals at the airport", 1))
+    http = FakeHttp(lambda url: Resp(month if "qft=" in url else default))
+    c = cfg(auto_sources={"news_full_text": False})
+    conn = make(c, "news_rival_rival", http)
+    assert [r.payload["title"] for r in conn.fetch()] == ["Rival cuts prices", "Rival signs deal"]
+
+
+def test_ambiguous_names_use_required_and_excluded_words():
+    comp = [{"id": "apple", "name": "Apple", "require_keywords": ["iPhone"], "exclude_keywords": ["orchard"]}]
+    c = cfg(competitors=comp, auto_sources={"news_full_text": False})
+    feed = _feed(("1", "Apple iPhone launch", 1), ("2", "Apple pie recipe", 1), ("3", "Apple orchard iPhone app", 1))
+    out = list(make(c, "news_apple_apple", FakeHttp(Resp(feed))).fetch())
+    assert [r.payload["title"] for r in out] == ["Apple iPhone launch"]
+
+
+def test_article_text_is_fetched_once_and_failures_are_harmless():
+    http = FakeHttp(Resp(f"<nav>Menu</nav><article><p>{LONG}</p></article>".encode()))
+    assert news.fetch_article(http, "https://n.example/a").text == LONG.strip()
+    news.fetch_article(http, "https://n.example/a")
+    assert len(http.calls) == 1
+
+    def down(url):
+        raise requests.ConnectionError
+    broken = FakeHttp(down)
+    assert news.fetch_article(broken, "https://down.example/1").text is None
+    assert news.fetch_article(broken, "https://down.example/2").text is None
+    assert len(broken.calls) == 1            # the host is not tried again
+
+
+def test_old_article_with_a_new_search_date_is_dropped():
+    page = b'<meta property="article:published_time" content="2020-04-11T09:00:00Z">'
+    feed = _feed(("a", "Rival celebrates", 2))
+    http = FakeHttp(lambda url: Resp(page if "n.example" in url else feed))
+    conn = make(cfg(auto_sources={}), "news_rival_rival", http)
+    assert list(conn.fetch()) == []
+    assert conn.new_state["seen"] == ["https://n.example/a"]      # not fetched again next run
+
+
+def test_market_topics_match_words_in_any_order():
+    month = _feed(("a", "India sees more widgets", 2), ("b", "Cricket in India", 2))
+    http = FakeHttp(lambda url: Resp(month if "qft=" in url else _feed()))
+    conn = make(cfg(auto_sources={"news_full_text": False}), "news_market_widgets_india", http)
+    assert [r.payload["title"] for r in conn.fetch()] == ["India sees more widgets"]
+    assert "q=widgets+india&" in http.calls[0]
+
+
+def test_article_text_rejects_pages_without_an_article():
+    assert article_text("<p>Subscribe to read</p>") is None
+
+
+# ---- web pages -------------------------------------------------------------------------
+
+def _soup(html):
+    from bs4 import BeautifulSoup
+    return BeautifulSoup(html, "html.parser")
+
+
+def test_menu_and_footer_edits_are_not_changes():
+    a = main_text(_soup(f"<nav>Home</nav><p>{LONG}</p><footer>2025</footer>"))
+    b = main_text(_soup(f"<nav>Home Jobs</nav><p>{LONG}</p><footer>2026</footer>"))
+    assert a == b == LONG.strip()
+
+
+def test_structured_prices():
+    ld = ('<script type="application/ld+json">{"@type":"Product","name":"Pro",'
+          '"offers":{"price":"1,299","priceCurrency":"EUR"}}</script>')
+    assert structured_prices(_soup(ld), "") == ["Pro: EUR 1299"]
+    nxt = '<script type="application/json">{"plans":[{"title":"Basic","price":9},{"title":"Free","price":0}]}</script>'
+    assert structured_prices(_soup(nxt), "Our plans") == ["Basic: 9"]
+    assert structured_prices(_soup(nxt), "Basic costs $9") == []     # already in the visible text
+
+
+def _web(html, state=None, **params):
+    c = cfg(sources=[{"id": "w", "type": "web_page", "params": {"url": "https://x.example/", **params}}])
+    http = FakeHttp(Resp(html.encode()))
+    http.before_request = lambda url: None
+    return make(c, "w", http, state)
+
+
+def test_empty_js_page_is_retried_in_a_browser(monkeypatch):
+    monkeypatch.setattr(web_page, "_fetch_browser_html", lambda url, **_: f"<p>{LONG}</p>")
+    shell = '<div id="root"></div><script src="/app.js"></script>'
+    assert list(_web(shell).fetch())[0].payload["text"] == LONG.strip()
+    conn = _web(shell, render="http")
+    assert list(conn.fetch()) == []          # an empty shell is reported, never stored
+    assert "only 0 characters" in conn.warnings[0]
+
+
+def test_browser_respects_robots(monkeypatch):
+    monkeypatch.setattr(web_page, "_fetch_browser_html", lambda *a, **k: pytest.fail("must not load the page"))
+    conn = _web("", render="browser")
+
+    def deny(url):
+        raise RobotsDisallowed(url)
+    conn.http.before_request = deny
+    with pytest.raises(RobotsDisallowed):
+        list(conn.fetch())
+
+
+def test_block_pages_and_sudden_emptiness_are_errors_not_changes():
+    with pytest.raises(ScraperError, match="captcha"):
+        list(_web("<p>Access Denied</p>").fetch())
+    with pytest.raises(ScraperError, match="nearly empty"):
+        list(_web("<p>Oops</p>", {"text_hash": "x", "text_length": 5000}).fetch())
+
+
+def test_upgrade_does_not_report_every_page_as_changed():
+    html = f"<nav>Home</nav><p>{LONG}</p>"
+    old_state = {"text_hash": web_page._sha("Home " + LONG.strip())}      # how it was hashed before
+    conn = _web(html, old_state)
+    assert list(conn.fetch()) == []
+    assert list(_web(html, conn.new_state).fetch()) == []
+    assert len(list(_web(html.replace("real", "new"), conn.new_state).fetch())) == 1
+
+
+# ---- stores ----------------------------------------------------------------------------
+
+def test_app_store_listing_stats():
+    http = FakeHttp(Resp(payload={"results": [{
+        "trackName": "Acme", "averageUserRating": 4.1, "userRatingCount": 120, "version": "2.0",
+        "currentVersionReleaseDate": "2026-11-05T10:00:00Z", "price": 0.0}]}))
+    r = list(make(cfg(auto_sources={}), "ios_app_acme", http).fetch())[0]
+    assert r.record_type == "app_stats" and r.payload["store"] == "app_store"
+    assert r.payload["last_updated"] == "Nov 05, 2026" and r.payload["free"] is True
+
+
+def test_extra_review_languages_become_sources():
+    c = cfg(auto_sources={"review_languages": ["en", "hi"]})
+    assert source(c, "play_reviews_acme_hi").params["language"] == "hi"
+    assert not [s for s in c.sources if s.id == "play_reviews_acme_en"]     # already the default source
+
+
+# ---- source health -----------------------------------------------------------------------
+
+def test_volume_warning():
+    assert volume_warning(None, [50] * 5) is None
+    assert volume_warning(0, []) == "source returned nothing"
+    assert "usually about 50" in volume_warning(5, [50, 50, 50])
+    assert volume_warning(5, [50]) is None and volume_warning(45, [50] * 3) is None
+
+
+def test_runner_reports_empty_and_disallowed_sources(tmp_path):
+    @register("t_empty")
+    class Empty(Connector):
+        def fetch(self):
+            self.fetched = 0
+            yield from ()
+
+    @register("t_robots")
+    class Robots(Connector):
+        def fetch(self):
+            raise RobotsDisallowed("robots.txt disallows it")
+            yield  # pragma: no cover
+
+    try:
+        c = cfg(sources=[{"id": "e", "type": "t_empty"}, {"id": "r", "type": "t_robots"}])
+        state = LocalStateStore(tmp_path / "state")
+        summary = run_client(c, [JsonlSink(tmp_path / "out")], state, http_factory=fake_factory)
+    finally:
+        _REGISTRY.pop("t_empty")
+        _REGISTRY.pop("t_robots")
+    assert [(r.status, r.warning) for r in summary.results] == [
+        ("ok", "source returned nothing"), ("skipped", "robots.txt disallows it")]
+    assert summary.failed == [] and state.get("acme", HEALTH_KEY) == {"e": [0]}

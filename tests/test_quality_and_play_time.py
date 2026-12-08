@@ -1,0 +1,228 @@
+"""Offline tests: data-quality check files, and Google Play timestamps normalised to UTC."""
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from ci_scraper.connectors import google_play
+from ci_scraper.errors import ConfigError
+from ci_scraper.quality import load_checks, parse_check, run_checks
+
+from test_pipeline import FakeHttp, cfg, make, source
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+# ---- data-quality checks --------------------------------------------------------------
+
+def test_parse_check_reads_header(tmp_path):
+    f = tmp_path / "x_unique.sql"
+    f.write_text("-- severity: warn\n-- description: keys are unique\nSELECT 1 WHERE FALSE;\n")
+    c = parse_check(f)
+    assert (c.name, c.severity, c.description) == ("x_unique", "warn", "keys are unique")
+    assert not c.sql.endswith(";")
+
+
+def test_parse_check_rejects_bad_severity(tmp_path):
+    f = tmp_path / "bad.sql"
+    f.write_text("-- severity: fatal\nSELECT 1")
+    with pytest.raises(ConfigError, match="severity"):
+        parse_check(f)
+
+
+def test_repo_checks_all_parse():
+    checks = load_checks(ROOT / "sql" / "checks")
+    assert len(checks) >= 10
+    assert {c.severity for c in checks} <= {"error", "warn"}
+    assert all(c.description != c.name for c in checks), "every check needs a description"
+
+
+class _Cur:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def execute(self, sql):
+        if isinstance(self.rows, Exception):
+            raise self.rows
+        return self
+
+    def fetchall(self):
+        return self.rows
+
+    def close(self):
+        pass
+
+
+class _Conn:
+    def __init__(self, *results):
+        self.results = list(results)
+
+    def cursor(self):
+        return _Cur(self.results.pop(0))
+
+
+def test_run_checks_statuses(tmp_path):
+    for name, sev in (("a", "error"), ("b", "error"), ("c", "warn"), ("d", "error")):
+        (tmp_path / f"{name}.sql").write_text(f"-- severity: {sev}\n-- description: {name}\nSELECT 1")
+    checks = load_checks(tmp_path)
+    results = run_checks(_Conn([], [("k", 2)], [("k", 1)], RuntimeError("no such view")), checks)
+    assert [r.status for r in results] == ["PASS", "FAIL", "WARN", "ERROR"]
+    assert results[1].violations == 1 and results[1].sample == ("k", "2")
+    assert "no such view" in results[3].message
+
+
+# ---- Google Play timestamps -------------------------------------------------------------
+
+def test_play_iso_converts_naive_local_time_to_utc():
+    local_naive = datetime(2026, 11, 20, 12, 0, 0)       # what google-play-scraper returns
+    expected = local_naive.astimezone(timezone.utc)      # same instant, in UTC
+    assert google_play._iso(local_naive) == expected.isoformat()
+    assert google_play._iso(local_naive).endswith("+00:00")
+    assert google_play._iso(None) is None
+
+
+def test_play_reviews_watermark_handles_legacy_naive_state(monkeypatch):
+    base = datetime(2026, 11, 20, 12, 0, 0)  # naive local, like the library returns
+    rows = [
+        {"reviewId": "new", "at": base + timedelta(hours=1), "score": 5, "content": "good"},
+        {"reviewId": "old", "at": base - timedelta(hours=1), "score": 1, "content": "bad"},
+    ]
+    fake = SimpleNamespace(reviews=lambda *a, **k: (rows, None), Sort=SimpleNamespace(NEWEST=1))
+    monkeypatch.setattr(google_play, "_gps", lambda: fake)
+
+    # State written by the old code: naive local string, equal to `base`.
+    conn = make(cfg(auto_sources={}), "play_reviews_acme", FakeHttp(None),
+                state={"last_review_at": base.isoformat()})
+    out = list(conn.fetch())
+
+    assert [r.record_key for r in out] == ["new"]
+    assert out[0].payload["reviewed_at"].endswith("+00:00")
+    assert conn.new_state["last_review_at"] == out[0].payload["reviewed_at"]
+
+
+# ---- Google Trends ----------------------------------------------------------------------
+
+def test_trends_batches_share_an_anchor():
+    from ci_scraper.connectors.google_trends import plan_batches
+    assert plan_batches(list("abc")) == [["a", "b", "c"]]
+    terms = list("abcdefghij")              # 10 terms -> anchor 'a' in every batch, <= 5 per batch
+    batches = plan_batches(terms)
+    assert all(b[0] == "a" and len(b) <= 5 for b in batches)
+    assert sorted({t for b in batches for t in b}) == terms
+
+
+def test_trends_combine_rescales_to_first_batch():
+    import pandas as pd
+    from ci_scraper.connectors.google_trends import combine_batches
+    idx = pd.to_datetime(["2026-11-01", "2026-11-02"])
+    b1 = pd.DataFrame({"a": [50, 50], "b": [100, 100], "isPartial": [False, True]}, index=idx)
+    b2 = pd.DataFrame({"a": [100, 100], "c": [20, 40]}, index=idx)   # anchor twice as high here
+    out = combine_batches([b1, b2], anchor="a")
+    assert out["c"].tolist() == [10, 20]       # halved onto batch 1's scale
+    assert out["b"].tolist() == [100, 100]
+
+
+def test_trends_connector_emits_one_record_per_competitor_day(monkeypatch):
+    import pandas as pd
+    from ci_scraper.connectors import google_trends
+
+    idx = pd.to_datetime(["2026-11-01", "2026-11-02"])
+    frame = pd.DataFrame({"Rival": [30, 40], "Acme": [10, 20], "isPartial": [False, True]}, index=idx)
+
+    class FakeTrendReq:
+        def __init__(self, **_):
+            pass
+
+        def build_payload(self, terms, **_):
+            self.terms = terms
+
+        def interest_over_time(self):
+            return frame[self.terms + ["isPartial"]]
+
+    monkeypatch.setattr(google_trends, "_pytrends", lambda: FakeTrendReq)
+    c = cfg(auto_sources={"news": False, "store_reviews": False, "store_stats": False, "search_trends": True})
+    conn = make(c, "trends_search", FakeHttp(None))
+    recs = list(conn.fetch())
+    assert len(recs) == 4
+    assert {r.competitor for r in recs} == {"acme", "rival"}
+    r = next(r for r in recs if r.record_key == "rival:2026-11-02")
+    assert r.record_type == "trend" and r.payload["interest"] == 40 and r.payload["is_partial"] is True
+    assert r.payload["term"] == "Rival"     # competitor keywords[0]
+
+
+# ---- 6-month review window ------------------------------------------------------------
+
+class _Token:
+    def __init__(self, token):
+        self.token = token
+
+
+def _fake_play(pages):
+    """google_play_scraper stand-in serving `pages` (lists of rows) via continuation tokens."""
+    calls = []
+
+    def reviews(*_a, continuation_token=None, **_k):
+        i = 0 if continuation_token is None else continuation_token.token
+        calls.append(i)
+        nxt = i + 1 if i + 1 < len(pages) else None
+        return pages[i], _Token(nxt)
+
+    return SimpleNamespace(reviews=reviews, Sort=SimpleNamespace(NEWEST=1)), calls
+
+
+def _rows(now, days_ago, prefix):
+    # naive *local* time, as the library returns
+    return [{"reviewId": f"{prefix}{d}", "at": (now - timedelta(days=d)).astimezone().replace(tzinfo=None),
+             "score": 3, "content": "ok"} for d in days_ago]
+
+
+def test_play_backfill_pages_back_to_cutoff_ignoring_watermark(monkeypatch):
+    now = datetime.now(timezone.utc)
+    pages = [_rows(now, [1, 30], "a"), _rows(now, [90, 170], "b"), _rows(now, [200, 300], "c")]
+    fake, calls = _fake_play(pages)
+    monkeypatch.setattr(google_play, "_gps", lambda: fake)
+    c = cfg(auto_sources={"review_days": 183})
+    assert source(c, "play_reviews_acme").params["days"] == 183
+    # An old watermark from the pre-window code must not block the backfill.
+    conn = make(c, "play_reviews_acme", FakeHttp(None),
+                state={"last_review_at": (now - timedelta(days=2)).isoformat()})
+    out = [r.record_key for r in conn.fetch()]
+    assert out == ["a1", "a30", "b90", "b170"]
+    assert calls == [0, 1, 2]                      # stopped on the page that crossed the cutoff
+    assert conn.new_state["covered_since"] is not None
+
+    # Next run: incremental, stops at the watermark on the first page.
+    fake2, calls2 = _fake_play([_rows(now, [0, 1, 30], "a")] + pages[1:])
+    monkeypatch.setattr(google_play, "_gps", lambda: fake2)
+    again = make(c, "play_reviews_acme", FakeHttp(None), state=conn.new_state)
+    assert [r.record_key for r in again.fetch()] == ["a0"]
+    assert calls2 == [0]
+
+
+def test_play_backfill_cap_retries_next_run(monkeypatch):
+    now = datetime.now(timezone.utc)
+    fake, _ = _fake_play([_rows(now, [1, 2, 3], "a")])
+    monkeypatch.setattr(google_play, "_gps", lambda: fake)
+    c = cfg(auto_sources={"review_days": 183, "review_max": 2})
+    conn = make(c, "play_reviews_acme", FakeHttp(None))
+    assert len(list(conn.fetch())) == 2
+    assert conn.new_state["covered_since"] is None  # window not reached: backfill again next run
+
+
+def test_app_store_window_pages_until_cutoff():
+    from test_pipeline import Resp
+    now = datetime.now(timezone.utc)
+
+    def entry(i, days):
+        return {"id": {"label": f"r{i}"}, "im:rating": {"label": "4"}, "title": {"label": "t"},
+                "content": {"label": "c"}, "im:version": {"label": "1"},
+                "updated": {"label": (now - timedelta(days=days)).isoformat()}}
+
+    pages = {1: [entry(1, 5), entry(2, 100)], 2: [entry(3, 150), entry(4, 400)], 3: [entry(5, 500)]}
+    http = FakeHttp(lambda url: Resp(payload={"feed": {"entry": pages[int(url.split("page=")[1].split("/")[0])]}}))
+    c = cfg(auto_sources={"news": False, "review_days": 183})
+    recs = list(make(c, "ios_reviews_acme", http).fetch())
+    assert [r.record_key for r in recs] == ["r1", "r2", "r3"]
+    assert len(http.calls) == 2                     # page 3 not requested: page 2 crossed the cutoff
