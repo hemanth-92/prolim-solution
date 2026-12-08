@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
 
 from ci_scraper.connectors.base import Connector
+from ci_scraper.connectors.google_play import review_filter
 from ci_scraper.errors import ScraperError
 from ci_scraper.models import Record
 from ci_scraper.registry import register
@@ -38,7 +39,8 @@ class AppStoreReviews(Connector):
     default_record_type = "review"
     required_params = ("app_id",)
     description = ("Most recent App Store reviews. params: app_id (numeric), country, pages (1-10), "
-                   "days (look-back window: pages up to 10 until older reviews are reached)")
+                   "days (look-back window: pages up to 10 until older reviews are reached), keywords (keep only "
+                   "reviews naming one)")
 
     def fetch(self) -> Iterator[Record]:
         app_id = str(self.params["app_id"])
@@ -51,6 +53,7 @@ class AppStoreReviews(Connector):
         seen_set = set(seen)
         new_keys: list[str] = []
         oldest: datetime | None = None
+        wanted = review_filter(self.params)
         self.fetched = 0
 
         for page in range(1, pages + 1):
@@ -78,6 +81,8 @@ class AppStoreReviews(Connector):
                     continue
                 seen_set.add(key)
                 new_keys.append(key)
+                if wanted and not wanted(_label(e.get("title")), _label(e.get("content"))):
+                    continue
                 rating = _label(e.get("im:rating"))
                 # Reviewer names are deliberately not stored.
                 yield self.record(

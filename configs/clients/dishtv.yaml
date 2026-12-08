@@ -162,4 +162,5 @@ sources:
     type: web_page
     competitor: market
     frequency: weekly
+    timeout_seconds: 90       # trai.gov.in often takes over 30 s to answer this page
     params: {url: "https://www.trai.gov.in/release-publication/reports/performance-indicators-reports"}

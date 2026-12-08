@@ -8,6 +8,7 @@ from typing import Any, Iterator
 from ci_scraper.connectors.base import Connector
 from ci_scraper.errors import MissingDependency
 from ci_scraper.models import Record
+from ci_scraper.news import word_pattern
 from ci_scraper.registry import register
 
 HOST = "play.google.com"
@@ -53,6 +54,15 @@ class _PlayBase(Connector):
         return f"https://{HOST}/store/apps/details?id={self.params['app_id']}"
 
 
+def review_filter(params: dict[str, Any]):
+    """params.keywords: for an app that sells more than the tracked market (e.g. one app for mobile,
+    broadband and TV), keep only reviews naming one of these words. None = keep every review."""
+    patterns = [word_pattern(str(k)) for k in params.get("keywords") or []]
+    if not patterns:
+        return None
+    return lambda *texts: any(p.search(t) for t in texts if t for p in patterns)
+
+
 def _cutoff(days: Any) -> datetime | None:
     """Start of the look-back window (UTC), or None when no window is configured."""
     return datetime.now(timezone.utc) - timedelta(days=int(days)) if days else None
@@ -63,7 +73,8 @@ class GooglePlayReviews(_PlayBase):
     default_record_type = "review"
     description = ("Play Store reviews, newest first. params: app_id, days (look-back window; "
                    "pages back until reached), max_reviews (safety cap per run), count (page "
-                   "size, or the fixed number fetched when days is not set), country, language")
+                   "size, or the fixed number fetched when days is not set), country, language, "
+                   "keywords (keep only reviews naming one)")
 
     def _pages(self, gps) -> Iterator[list[dict]]:
         """Yield pages of reviews, newest first, until the library runs out."""
@@ -101,7 +112,10 @@ class GooglePlayReviews(_PlayBase):
         else:
             pages = self._pages(gps)
 
-        newest, emitted, done = last, 0, False
+        wanted = review_filter(self.params)
+        # `taken` counts every review in the window, kept or filtered out: max_reviews bounds the
+        # work a run does, and the watermark must move past filtered reviews too.
+        newest, taken, done = last, 0, False
         self.fetched = 0
         for rows in pages:
             for r in rows:
@@ -109,13 +123,14 @@ class GooglePlayReviews(_PlayBase):
                 if stop_at and at_dt and at_dt <= stop_at:
                     done = cutoff is not None  # newest-first: everything after is older
                     continue
-                if emitted >= max_reviews:
+                if taken >= max_reviews:
                     done = True
                     break
                 if at_dt and (newest is None or at_dt > newest):
                     newest = at_dt
-                emitted += 1
-                yield self._review(r, at_dt)
+                taken += 1
+                if wanted is None or wanted(r.get("content")):
+                    yield self._review(r, at_dt)
             if done:
                 break
 
@@ -123,7 +138,7 @@ class GooglePlayReviews(_PlayBase):
         if cutoff is not None:
             # A run cut short by max_reviews left a gap behind the new watermark, so nothing
             # counts as covered and the next run walks the whole window again.
-            if emitted >= max_reviews:
+            if taken >= max_reviews:
                 self.new_state["covered_since"] = None
                 self.warnings.append(f"stopped at max_reviews={max_reviews}; raise it to cover the full window")
             else:

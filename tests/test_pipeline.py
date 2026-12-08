@@ -219,3 +219,43 @@ def test_rss_keywords_are_whole_word_and_excludes_apply():
                                  "exclude_keywords": ["Consumer Awareness Program"]}}])
     recs = list(make(c, "f", FakeHttp(Resp(feed))).fetch())
     assert [r.payload["title"] for r in recs] == ["New TV tariff order"]
+
+
+def test_failed_source_keeps_records_collected_before_the_failure(tmp_path):
+    @register("t_half")
+    class Half(Connector):
+        def fetch(self):
+            yield self.record("k0", {"i": 0})
+            yield self.record("k1", {"i": 1})
+            self.new_state = {"n": 2}
+            raise TimeoutError("read timed out")
+
+    try:
+        c = cfg(sources=[{"id": "half", "type": "t_half", "timeout_seconds": 90}])
+        sink, state = JsonlSink(tmp_path / "out"), LocalStateStore(tmp_path / "state")
+        seen_timeouts = []
+
+        def factory(config, src):
+            seen_timeouts.append(src.timeout_seconds)
+            return FakeHttp(None)
+
+        summary = run_client(c, [sink], state, http_factory=factory)
+        r = summary.results[0]
+        assert (r.status, r.records) == ("failed", 2) and "read timed out" in r.error
+        lines = (tmp_path / "out" / "acme" / f"{summary.run_id}.jsonl").read_text().splitlines()
+        assert [json.loads(line)["record_key"] for line in lines] == ["k0", "k1"]
+        assert state.get("acme", "half") == {}       # watermark not saved: next run fetches them again
+        assert seen_timeouts == [90]
+
+        dry = run_client(c, [sink], state, dry_run=True, http_factory=factory)
+        assert not (tmp_path / "out" / "acme" / f"{dry.run_id}.jsonl").exists()
+    finally:
+        _REGISTRY.pop("t_half")
+
+
+def test_source_timeout_overrides_default():
+    from ci_scraper.runner import default_http
+    c = cfg(sources=[{"id": "slow", "type": "rss_feed", "timeout_seconds": 90, "params": {"url": "https://x"}},
+                     {"id": "fast", "type": "rss_feed", "params": {"url": "https://y"}}])
+    assert default_http(c, source(c, "slow")).timeout == 90
+    assert default_http(c, source(c, "fast")).timeout == c.defaults.timeout_seconds
