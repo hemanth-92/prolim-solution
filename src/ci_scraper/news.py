@@ -12,7 +12,7 @@ import requests
 
 from ci_scraper import browser
 from ci_scraper.content import article_date, article_text, is_challenge, needs_browser, utc_iso
-from ci_scraper.errors import RobotsDisallowed, ScraperError
+from ci_scraper.errors import RobotsDisallowed, ScraperError, SiteRefused
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ _articles: dict[str, Article] = {}
 _bad_hosts: set[str] = set()
 # False once Playwright turned out to be missing, so it is not tried for every article.
 _browser_ready = True
-# Sites that refused us (401/403 or a bot check), and the day they did. Kept between runs by the runner,
+# Sites that refused us (401/403 on the article or on robots.txt, or a bot check), and the day they did. Kept between runs by the runner,
 # so a site that blocks scrapers is not asked again every day.
 _blocked: dict[str, str] = {}
 
@@ -172,6 +172,8 @@ def fetch_article(http, url: str | None) -> Article:
     article = Article()
     try:
         article = _msn_article(http, url) if _is_msn(host) else _page_article(http, url)
+    except SiteRefused:
+        _block(host, "robots.txt answered 401/403")
     except RobotsDisallowed:
         pass
     except _Refused:

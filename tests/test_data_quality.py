@@ -9,7 +9,7 @@ from ci_scraper import browser, news
 from ci_scraper.connectors import web_page
 from ci_scraper.connectors.base import Connector
 from ci_scraper.content import article_text, main_text, structured_prices
-from ci_scraper.errors import RobotsDisallowed, ScraperError
+from ci_scraper.errors import RobotsDisallowed, ScraperError, SiteRefused
 from ci_scraper.http import HttpClient
 from ci_scraper.registry import _REGISTRY, register
 from ci_scraper.runner import HEALTH_KEY, run_client, volume_warning
@@ -105,6 +105,17 @@ def test_sites_that_refuse_us_are_skipped_for_later_runs():
     rate_limited = FakeHttp(_refused(429))
     news.fetch_article(rate_limited, "https://busy.example/1")
     assert "busy.example" not in news.blocked_hosts()                # only skipped for this run
+
+
+def test_a_site_that_hides_robots_txt_is_refusing_us(monkeypatch):
+    monkeypatch.setattr(HttpClient, "_robots_cache", {"https://walled.example": False,
+                                                      "https://rules.example": Protego.parse("User-agent: *\nDisallow: /\n")})
+    http = HttpClient("ci-scraper/0.1", rate_limit_seconds=0)
+    with pytest.raises(SiteRefused, match="refuses automated access"):
+        http.before_request("https://walled.example/story")
+    assert news.fetch_article(http, "https://walled.example/story").text is None
+    assert news.fetch_article(http, "https://rules.example/story").text is None
+    assert list(news.blocked_hosts()) == ["walled.example"]    # a robots.txt rule is respected, not recorded
 
 
 def test_runner_keeps_refusing_sites_between_runs(tmp_path):
