@@ -10,8 +10,9 @@ from urllib.parse import urlsplit
 
 import requests
 
-from ci_scraper.content import article_date, article_text, utc_iso
-from ci_scraper.errors import RobotsDisallowed
+from ci_scraper import browser
+from ci_scraper.content import article_date, article_text, is_challenge, needs_browser, utc_iso
+from ci_scraper.errors import RobotsDisallowed, ScraperError
 
 log = logging.getLogger(__name__)
 
@@ -36,7 +37,9 @@ class Article(NamedTuple):
 # that is down or rate-limits us should be asked once, not once per article.
 _articles: dict[str, Article] = {}
 _bad_hosts: set[str] = set()
-# Sites that refused us (401/403), and the day they did. Kept between runs by the runner,
+# False once Playwright turned out to be missing, so it is not tried for every article.
+_browser_ready = True
+# Sites that refused us (401/403 or a bot check), and the day they did. Kept between runs by the runner,
 # so a site that blocks scrapers is not asked again every day.
 _blocked: dict[str, str] = {}
 
@@ -89,12 +92,40 @@ def _is_msn(host: str) -> bool:
     return host == "msn.com" or host.endswith(".msn.com")
 
 
+class _Refused(Exception):
+    """The site answered with a bot check instead of the article."""
+
+
+def _rendered(http, url: str) -> str | None:
+    """The page as a browser shows it, or None when no browser is available."""
+    global _browser_ready
+    if not _browser_ready:
+        return None
+    try:
+        http.before_request(url)       # robots.txt and rate limit, as for any other request
+        return browser.fetch_browser_html(url, user_agent=http.user_agent, timeout_ms=ARTICLE_TIMEOUT * 1000)
+    except browser.BrowserUnavailable:
+        log.info("Articles built with JavaScript are skipped: install the [browser] extra to read them")
+        _browser_ready = False
+    except ScraperError as e:          # RobotsDisallowed included
+        log.info("Skipping article text from %s: %s", url, e)
+    return None
+
+
 def _page_article(http, url: str) -> Article:
     resp = http.get(url, timeout=ARTICLE_TIMEOUT, retry=False)
     if "html" not in resp.headers.get("Content-Type", "html"):
         return Article()
-    text = article_text(resp.content)
-    return Article(text[:MAX_ARTICLE_CHARS] if text else None, article_date(resp.content))
+    html: bytes | str = resp.content
+    if is_challenge(html):
+        raise _Refused
+    text = article_text(html)
+    if not text and needs_browser(html):
+        html = _rendered(http, url) or html
+        if is_challenge(html):
+            raise _Refused
+        text = article_text(html)
+    return Article(text[:MAX_ARTICLE_CHARS] if text else None, article_date(html))
 
 
 def _msn_article(http, url: str) -> Article:
@@ -124,6 +155,11 @@ def _msn_article(http, url: str) -> Article:
     return Article(None, published)
 
 
+def _block(host: str, why: str) -> None:
+    log.info("%s refused us (%s); not asking again for %d days", host, why, BLOCK_DAYS)
+    _blocked[host] = datetime.now(timezone.utc).date().isoformat()
+
+
 def fetch_article(http, url: str | None) -> Article:
     """The article's text and date. Never raises: a news item without its text is still useful."""
     if not url or not url.startswith(("http://", "https://")):
@@ -138,11 +174,12 @@ def fetch_article(http, url: str | None) -> Article:
         article = _msn_article(http, url) if _is_msn(host) else _page_article(http, url)
     except RobotsDisallowed:
         pass
+    except _Refused:
+        _block(host, "a bot check")
     except requests.HTTPError as e:
         status = e.response.status_code if e.response is not None else None
         if status in (401, 403):
-            log.info("%s refused us (HTTP %s); not asking again for %d days", host, status, BLOCK_DAYS)
-            _blocked[host] = datetime.now(timezone.utc).date().isoformat()
+            _block(host, f"HTTP {status}")
         elif status == 429:
             _bad_hosts.add(host)
     except requests.RequestException as e:

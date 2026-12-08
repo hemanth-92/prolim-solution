@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import requests
 
-from ci_scraper import news
+from ci_scraper import browser, news
 from ci_scraper.connectors import web_page
 from ci_scraper.connectors.base import Connector
 from ci_scraper.content import article_text, main_text, structured_prices
@@ -27,6 +27,8 @@ def fresh_caches(monkeypatch):
     monkeypatch.setattr(news, "_articles", {})
     monkeypatch.setattr(news, "_bad_hosts", set())
     monkeypatch.setattr(news, "_blocked", {})
+    monkeypatch.setattr(news, "_browser_ready", True)
+    monkeypatch.setattr(browser, "fetch_browser_html", lambda *a, **k: pytest.fail("no browser in tests"))
 
 
 def _refused(status):
@@ -125,6 +127,46 @@ def test_runner_keeps_refusing_sites_between_runs(tmp_path):
     assert list(state.get("acme", "_blocked_hosts")) == ["paywall.example"]
 
 
+SUCURI = ('<html><title>You are being redirected...</title><noscript>Javascript is required.</noscript>'
+          '<script>var sucuri_cloudproxy_js="";</script></html>')
+SHELL = '<html><title>News</title><body><app-root></app-root><script src="main.js"></script></body></html>'
+
+
+def _news_http(page):
+    http = FakeHttp(Resp(page.encode()))
+    http.before_request = lambda url: None
+    http.user_agent = "ci-scraper/test"
+    return http
+
+
+def test_bot_checks_count_as_refusals():
+    http = _news_http(SUCURI)
+    assert news.fetch_article(http, "https://guarded.example/1").text is None
+    assert news.fetch_article(http, "https://guarded.example/2").text is None
+    assert len(http.calls) == 1 and "guarded.example" in news.blocked_hosts()
+
+
+def test_articles_built_with_javascript_are_rendered(monkeypatch):
+    rendered = []
+    monkeypatch.setattr(browser, "fetch_browser_html", lambda url, **_: rendered.append(url) or f"<p>{LONG}</p>")
+    assert news.fetch_article(_news_http(SHELL), "https://spa.example/a").text == LONG.strip()
+    assert rendered == ["https://spa.example/a"]
+
+
+def test_without_a_browser_javascript_articles_are_skipped_quietly(monkeypatch):
+    tries = []
+
+    def missing(url, **_):
+        tries.append(url)
+        raise browser.BrowserUnavailable("no playwright")
+    monkeypatch.setattr(browser, "fetch_browser_html", missing)
+    http = _news_http(SHELL)
+    assert news.fetch_article(http, "https://spa.example/a").text is None
+    assert news.fetch_article(http, "https://spa.example/b").text is None
+    assert tries == ["https://spa.example/a"]          # not tried again for every article
+    assert news.blocked_hosts() == {}
+
+
 MSN = "https://www.msn.com/en-in/news/other/rival-cuts-prices/ar-AA1abcDE"
 
 
@@ -207,6 +249,15 @@ def test_empty_js_page_is_retried_in_a_browser(monkeypatch):
     conn = _web(shell, render="http")
     assert list(conn.fetch()) == []          # an empty shell is reported, never stored
     assert "only 0 characters" in conn.warnings[0]
+
+
+def test_bot_checks_are_never_opened_in_a_browser(monkeypatch):
+    monkeypatch.setattr(web_page, "_fetch_browser_html", lambda *a, **k: pytest.fail("must not pass a bot check"))
+    cloudflare = ('<title>Just a moment...</title><script>window._cf_chl_opt={}</script>'
+                  '<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script>')
+    for page in (cloudflare, SUCURI):
+        with pytest.raises(ScraperError, match="block or captcha"):
+            list(_web(page).fetch())
 
 
 def test_browser_respects_robots(monkeypatch):

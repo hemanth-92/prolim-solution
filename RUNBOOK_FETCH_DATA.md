@@ -254,6 +254,7 @@ List them with their parameters: `ci-scraper connectors`.
 
 - **App Store reviews are skipped.** Apple's robots.txt disallows the reviews feed, so iOS listing stats still arrive but iOS reviews do not. Google Play is the customer-voice source.
 - **JS-only pages** (Tata Play packs, Sun Direct home) need Playwright and Chromium (1.1). Without them the source shows `warn ... this page needs a browser`.
+  News articles built with JavaScript (e.g. ptinews.com) also use it; without it they keep their title and summary but get no `article_text`. A bot check (Cloudflare, Sucuri) is never opened in the browser.
 - **Some news keywords return nothing** ("Sun Direct DTH", "Sun Direct GO", "Prasar Bharati DTH"). Rephrase or remove them in the YAML.
 - **trai.gov.in is slow.** Its reports page has `timeout_seconds: 90`.
 
@@ -291,7 +292,7 @@ This is currently **off** for Airtel. Turning it on makes Airtel's review number
 | `warn stopped at max_reviews=...` | raise `auto_sources.review_max`; the window will be walked again next run |
 | `failed ... returned a block or captcha page` | the site is blocking automated access; drop the source or find an official feed |
 | `freshness_client_data` WARN in `sf-check` | nothing loaded in 36 h: run the pipeline, check that the scheduled task exists |
-| News items from one site never have `article_text` | the site refused us (HTTP 401/403) and is listed under `_blocked_hosts` in `data/state/<client>.json`; it is retried after 30 days, or sooner if you delete its entry |
+| News items from one site never have `article_text` | either the site refused us (HTTP 401/403 or a bot-check page such as Cloudflare or Sucuri) and is listed under `_blocked_hosts` in `data/state/<client>.json`, retried after 30 days or sooner if you delete its entry; or its articles are built with JavaScript and Playwright/Chromium is not installed (1.1); or its robots.txt disallows us, which is respected |
 | Want to re-fetch one source from scratch | remove its key from `data/state/<client>.json` and run that source with `--source <id>` |
 | Nothing loaded but `run` worked | run `ci-scraper sf-load --client <id>`; `run` alone writes only local files unless `--snowflake` is given |
 
