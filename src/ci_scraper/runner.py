@@ -68,7 +68,7 @@ def default_http(cfg: ClientConfig, source: SourceConfig) -> HttpClient:
     d = cfg.defaults
     return HttpClient(
         user_agent=d.user_agent,
-        timeout=d.timeout_seconds,
+        timeout=source.timeout_seconds if source.timeout_seconds is not None else d.timeout_seconds,
         rate_limit_seconds=(
             source.rate_limit_seconds if source.rate_limit_seconds is not None else d.rate_limit_seconds
         ),
@@ -116,6 +116,22 @@ def volume_warning(fetched: int | None, history: list[int]) -> str | None:
     return None
 
 
+def _keep_partial(sinks: list[Sink], records: list, client_id: str, source_id: str) -> int:
+    """Write what a failed source collected before it broke, e.g. 20,000 reviews before a timeout.
+
+    Its watermark is not saved, so the next run fetches the same items again; that is harmless,
+    because CORE keeps one version per (record_key, content_hash).
+    """
+    try:
+        for sink in sinks:
+            sink.write(records)
+    except Exception as e:  # noqa: BLE001 - the source has failed already; report, don't raise
+        log.error("[%s] could not keep the partial records of %s: %s", client_id, source_id, e)
+        return 0
+    log.warning("[%s] %s failed after %d records; they were kept", client_id, source_id, len(records))
+    return len(records)
+
+
 def run_client(
     cfg: ClientConfig,
     sinks: list[Sink],
@@ -139,11 +155,15 @@ def run_client(
     for source in select_sources(cfg, frequency, source_ids):
         t0 = time.monotonic()
         result = SourceResult(source.id, source.type, source.competitor, "ok")
+        records: list = []
+        fetching = True
         try:
             connector = get_connector(source.type)(
                 source, cfg, http_factory(cfg, source), state_store.get(client_id, source.id)
             )
-            records = [r.finalize(run_id) for r in islice(connector.fetch(), limit)]
+            for r in islice(connector.fetch(), limit):
+                records.append(r.finalize(run_id))
+            fetching = False
             result.records = len(records)
             if not dry_run:
                 for sink in sinks:
@@ -164,6 +184,8 @@ def run_client(
             result.status = "failed"
             result.error = f"{type(e).__name__}: {e}"
             log.error("[%s] source %s failed: %s", client_id, source.id, result.error)
+            if fetching and records and not dry_run:
+                result.records = _keep_partial(sinks, records, client_id, source.id)
         result.seconds = round(time.monotonic() - t0, 2)
         log.info("[%s] %-32s %-6s %5d records  %.1fs",
                  client_id, source.id, result.status, result.records, result.seconds)

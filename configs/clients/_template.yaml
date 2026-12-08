@@ -55,6 +55,7 @@ competitors:
     pricing_urls:
       - https://competitor-a.example/pricing
     # site_keywords: [insurance]   # for groups selling many things: only pages with this word in the address
+    # review_keywords: [CRM, invoice]   # one app for many products: keep only reviews naming one of these
     pricing_render: auto     # auto | http | browser (auto uses Playwright only when the page is empty without it)
     apps:
       google_play: com.competitora.app

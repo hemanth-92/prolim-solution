@@ -226,3 +226,43 @@ def test_app_store_window_pages_until_cutoff():
     recs = list(make(c, "ios_reviews_acme", http).fetch())
     assert [r.record_key for r in recs] == ["r1", "r2", "r3"]
     assert len(http.calls) == 2                     # page 3 not requested: page 2 crossed the cutoff
+
+
+# ---- review keywords (apps that sell more than the tracked market) --------------------
+
+def test_play_review_keywords_keep_matching_reviews_but_move_watermark(monkeypatch):
+    now = datetime.now(timezone.utc)
+    rows = _rows(now, [1, 2, 3], "a")
+    rows[0]["content"] = "Mobile data is slow"
+    rows[1]["content"] = "DTH signal lost every evening"
+    rows[2]["content"] = "set-top box keeps rebooting"
+    fake, _ = _fake_play([rows])
+    monkeypatch.setattr(google_play, "_gps", lambda: fake)
+    c = cfg(auto_sources={"review_days": 183, "review_max": 3},
+            competitors=[{"id": "acme", "name": "Acme", "apps": {"google_play": "com.acme", "app_store": "111"},
+                          "review_keywords": ["DTH", "set-top box"]}])
+    s = source(c, "play_reviews_acme")
+    assert s.params["keywords"] == ["DTH", "set-top box"]
+    assert source(c, "ios_reviews_acme").params["keywords"] == ["DTH", "set-top box"]
+    conn = make(c, "play_reviews_acme", FakeHttp(None))
+    assert [r.record_key for r in conn.fetch()] == ["a2", "a3"]
+    # The filtered-out newest review still moves the watermark, and counts toward max_reviews.
+    assert datetime.fromisoformat(conn.new_state["last_review_at"]) > now - timedelta(days=1, minutes=1)
+    assert conn.new_state["covered_since"] is None   # 3 reviews read = review_max
+
+
+def test_app_store_review_keywords_match_title_or_text():
+    from test_pipeline import Resp
+    now = datetime.now(timezone.utc)
+
+    def entry(i, title, text):
+        return {"id": {"label": f"r{i}"}, "im:rating": {"label": "2"}, "title": {"label": title},
+                "content": {"label": text}, "updated": {"label": now.isoformat()}}
+
+    feed = [entry(1, "DTH recharge failed", "money gone"), entry(2, "bad", "5G drops"), entry(3, "meh", "dth is fine")]
+    http = FakeHttp(lambda url: Resp(payload={"feed": {"entry": feed}}))
+    c = cfg(auto_sources={"news": False},
+            competitors=[{"id": "acme", "name": "Acme", "apps": {"app_store": "111"}, "review_keywords": ["dth"]}])
+    conn = make(c, "ios_reviews_acme", http)
+    assert [r.record_key for r in conn.fetch()] == ["r1", "r3"]
+    assert set(conn.new_state["seen"]) == {"r1", "r2", "r3"}   # r2 is not fetched again next run

@@ -99,6 +99,7 @@ class Competitor(_Strict):
     pricing_urls: list[str] = []        # pricing/product pages auto-tracked when auto_sources.pricing_pages=true
     pricing_render: str = "auto"        # auto | http | browser (Playwright)
     site_keywords: list[str] = []       # new-page search: the address must contain one of these words
+    review_keywords: list[str] = []     # app sells more than this market: keep only reviews naming one of these
 
     @property
     def trends_term(self) -> str:
@@ -145,6 +146,7 @@ class SourceConfig(_Strict):
     enabled: bool = True
     frequency: str | None = None        # daily | weekly | monthly | any tag you like
     rate_limit_seconds: float | None = None
+    timeout_seconds: float | None = None   # for slow sites; overrides defaults.timeout_seconds
     respect_robots: bool | None = None
     params: dict[str, Any] = {}
 
@@ -200,7 +202,8 @@ class ClientConfig(_Strict):
                         type="google_play_reviews", competitor=c.id, frequency=a.reviews_frequency,
                         params={"app_id": play, "count": a.review_count}
                         | ({"language": lang} if lang else {})
-                        | ({"days": a.review_days, "max_reviews": a.review_max} if a.review_days else {}),
+                        | ({"days": a.review_days, "max_reviews": a.review_max} if a.review_days else {})
+                        | ({"keywords": c.review_keywords} if c.review_keywords else {}),
                     ))
             if a.store_stats and play:
                 out.append(SourceConfig(
@@ -216,8 +219,9 @@ class ClientConfig(_Strict):
                 out.append(SourceConfig(
                     id=f"ios_reviews_{c.id}", type="app_store_reviews", competitor=c.id,
                     frequency=a.reviews_frequency,
-                    params={"app_id": ios, "days": a.review_days} if a.review_days
-                    else {"app_id": ios, "pages": a.app_store_pages},
+                    params=({"app_id": ios, "days": a.review_days} if a.review_days
+                            else {"app_id": ios, "pages": a.app_store_pages})
+                    | ({"keywords": c.review_keywords} if c.review_keywords else {}),
                 ))
             if a.pricing_pages and c.pricing_urls:
                 for idx, url in enumerate(c.pricing_urls, start=1):
