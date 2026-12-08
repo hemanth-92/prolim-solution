@@ -82,6 +82,7 @@ class GdeltNews(Connector):
                     "language": a.get("language"),
                     "source_country": a.get("sourcecountry"),
                     "article_text": article.text,
+                    "original_url": article.url,
                 },
                 url=url,
             )

@@ -113,19 +113,22 @@ def structured_prices(soup: BeautifulSoup, text: str) -> list[str]:
     return sorted(found)[:MAX_PRICES]
 
 
+def utc_iso(value: Any) -> str | None:
+    """An ISO timestamp in UTC ("Z" and missing offsets read as UTC), or None if it is not one."""
+    try:
+        dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
+
+
 def article_date(html: bytes | str) -> str | None:
     """When the page itself says the article was published (ISO, UTC)."""
     soup = BeautifulSoup(html, "html.parser")
     values = [item.get("datePublished") for data in _json_scripts(soup, "application/ld+json") for item in _dicts(data)]
     meta = soup.find("meta", property="article:published_time")
     values.insert(0, meta.get("content") if meta else None)
-    for value in values:
-        try:
-            dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
-    return None
+    return next((d for d in map(utc_iso, values) if d), None)
 
 
 def article_text(html: bytes | str) -> str | None:

@@ -26,6 +26,16 @@ LONG = "A real paragraph about the product, its features and who it is for. " * 
 def fresh_caches(monkeypatch):
     monkeypatch.setattr(news, "_articles", {})
     monkeypatch.setattr(news, "_bad_hosts", set())
+    monkeypatch.setattr(news, "_blocked", {})
+
+
+def _refused(status):
+    resp = requests.Response()
+    resp.status_code = status
+
+    def answer(url):
+        raise requests.HTTPError(response=resp)
+    return answer
 
 
 # ---- robots.txt ------------------------------------------------------------------------
@@ -77,6 +87,67 @@ def test_article_text_is_fetched_once_and_failures_are_harmless():
     assert news.fetch_article(broken, "https://down.example/1").text is None
     assert news.fetch_article(broken, "https://down.example/2").text is None
     assert len(broken.calls) == 1            # the host is not tried again
+
+
+def test_sites_that_refuse_us_are_skipped_for_later_runs():
+    http = FakeHttp(_refused(403))
+    assert news.fetch_article(http, "https://Paywall.example/1").text is None
+    assert news.fetch_article(http, "https://paywall.example/2").text is None
+    assert len(http.calls) == 1
+    today = datetime.now(timezone.utc).date().isoformat()
+    assert news.blocked_hosts() == {"paywall.example": today}
+
+    news.load_blocked_hosts({"paywall.example": today, "old.example": "2020-01-01"})
+    assert news.blocked_hosts() == {"paywall.example": today}      # old refusals are retried
+
+    rate_limited = FakeHttp(_refused(429))
+    news.fetch_article(rate_limited, "https://busy.example/1")
+    assert "busy.example" not in news.blocked_hosts()                # only skipped for this run
+
+
+def test_runner_keeps_refusing_sites_between_runs(tmp_path):
+    @register("t_news")
+    class News(Connector):
+        def fetch(self):
+            news.fetch_article(self.http, "https://paywall.example/a")
+            yield from ()
+
+    http = FakeHttp(_refused(403))
+    try:
+        c = cfg(sources=[{"id": "n", "type": "t_news"}])
+        state = LocalStateStore(tmp_path / "state")
+        run_client(c, [JsonlSink(tmp_path / "out")], state, http_factory=lambda *_: http)
+        news._articles.clear()
+        run_client(c, [JsonlSink(tmp_path / "out")], state, http_factory=lambda *_: http)
+    finally:
+        _REGISTRY.pop("t_news")
+    assert len(http.calls) == 1
+    assert list(state.get("acme", "_blocked_hosts")) == ["paywall.example"]
+
+
+MSN = "https://www.msn.com/en-in/news/other/rival-cuts-prices/ar-AA1abcDE"
+
+
+def test_msn_articles_are_read_through_msn_and_keep_the_original_address():
+    detail = {"body": f"<p>{LONG}</p>", "publishedDateTime": "2026-11-17T17:32:39Z",
+              "sourceHref": "https://publisher.example/rival-cuts-prices"}
+    http = FakeHttp(Resp(payload=detail))
+    article = news.fetch_article(http, MSN)
+    assert http.calls == ["https://assets.msn.com/content/view/v2/Detail/en-in/AA1abcDE"]
+    assert article == (LONG.strip(), "2026-11-17T17:32:39+00:00", "https://publisher.example/rival-cuts-prices")
+
+
+def test_msn_without_text_follows_the_original_and_skips_videos():
+    page = f'<meta property="article:published_time" content="2026-11-10T00:00:00Z"><p>{LONG}</p>'.encode()
+    detail = {"body": "", "publishedDateTime": "2026-11-17T17:32:39Z", "sourceHref": "https://publisher.example/a"}
+    http = FakeHttp(lambda url: Resp(payload=detail) if "msn.com" in url else Resp(page))
+    article = news.fetch_article(http, MSN)
+    assert http.calls[-1] == "https://publisher.example/a"
+    assert article == (LONG.strip(), "2026-11-10T00:00:00+00:00", "https://publisher.example/a")
+
+    video = FakeHttp(Resp(b"<p>never read</p>"))
+    assert news.fetch_article(video, "https://www.msn.com/en-in/news/video/x/vi-AA1xyz") == news.Article()
+    assert video.calls == []
 
 
 def test_old_article_with_a_new_search_date_is_dropped():
