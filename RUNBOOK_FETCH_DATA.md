@@ -70,6 +70,8 @@ ci-scraper sf-setup --only 02      # re-apply a single file
 
 Cortex AI must be available in the account's region. A trial account blocked it; see `sessions/2026-11-20_phase3-ai-enrichment.md`.
 
+The AI models are set when the SQL is applied: `CI_MODEL_FAST` (row scoring and page extraction, default `claude-haiku-4-5`) and `CI_MODEL_SMART` (market brief and SWOT, default `claude-sonnet-4-5`). To switch, set them in `.env` and run `ci-scraper sf-setup --only 03` and `--only 05`.
+
 ---
 
 ## 2. Configure what to fetch
