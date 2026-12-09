@@ -6,7 +6,9 @@ Registers (or removes) the Windows scheduled tasks that run the scraper for all 
   .\automation\register_tasks.ps1 -Remove
 
 Tasks run as the current user, only while that user is logged on, and catch up
-after a missed start (laptop was off or asleep).
+after a missed start (laptop was off or asleep). When both start close together, the
+later one waits for the earlier one (run_scrape.ps1 runs one at a time), so the time
+limit covers a wait of up to 2 hours plus its own run.
 #>
 param(
     [string]$DailyAt = "07:00",
@@ -29,7 +31,7 @@ if ($Remove) {
 
 $script = Join-Path $PSScriptRoot "run_scrape.ps1"
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RunOnlyIfNetworkAvailable `
-    -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
+    -ExecutionTimeLimit (New-TimeSpan -Hours 4) -MultipleInstances IgnoreNew
 
 $triggers = @{
     daily  = New-ScheduledTaskTrigger -Daily -At $DailyAt

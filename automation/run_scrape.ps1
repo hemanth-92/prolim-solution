@@ -13,14 +13,19 @@ next run catches up.
 After a successful load, new rows are scored with Cortex AI (sf-enrich; skip with
 -NoEnrich), then data-quality checks run (sf-check); warnings are logged only.
 
+One run at a time: if another run is still going (e.g. the daily task when the weekly one
+starts), this one waits for it, up to -LockWaitMinutes, so the two never write the same
+state files or score the same rows twice.
+
 Exit code: 0 = all ok, 1 = a source, the Snowflake load or an error-level check failed,
-2 = config or setup error.
+or another run did not finish in time; 2 = config or setup error.
 #>
 param(
     [string]$Frequency = "daily",
     [string]$Client = "",
     [switch]$LocalOnly,
-    [switch]$NoEnrich
+    [switch]$NoEnrich,
+    [int]$LockWaitMinutes = 150
 )
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -33,8 +38,9 @@ if (-not (Test-Path $python)) {
 $logDir = Join-Path $root "data\logs"
 New-Item -ItemType Directory -Force $logDir | Out-Null
 $log = Join-Path $logDir ("{0}.log" -f (Get-Date -Format "yyyy-MM-dd"))
-$outTmp = Join-Path $logDir "_stdout.tmp"
-$errTmp = Join-Path $logDir "_stderr.tmp"
+# Per process, so a run never reads or deletes another run's output.
+$outTmp = Join-Path $logDir ("_stdout_{0}.tmp" -f $PID)
+$errTmp = Join-Path $logDir ("_stderr_{0}.tmp" -f $PID)
 
 if ($Client) { $target = "--client $Client" } else { $target = "--all" }
 
@@ -55,6 +61,29 @@ function Invoke-CiScraper([string]$arguments) {
 }
 
 Add-Content -Path $log -Encoding utf8 -Value ("`n===== {0}  frequency={1}  target={2} =====" -f (Get-Date -Format "s"), $Frequency, $target)
+
+# An exclusive handle on the lock file; Windows releases it if this process is killed.
+$lockPath = Join-Path $logDir "run_scrape.lock"
+$lock = $null
+$announced = $false
+$deadline = (Get-Date).AddMinutes($LockWaitMinutes)
+while (-not $lock) {
+    try {
+        $lock = [System.IO.File]::Open($lockPath, "OpenOrCreate", "ReadWrite", "None")
+    } catch [System.IO.IOException] {
+        if ((Get-Date) -ge $deadline) {
+            Add-Content -Path $log -Encoding utf8 -Value ("===== gave up {0}: another run still going after {1} min; exit=1 =====" -f (Get-Date -Format "s"), $LockWaitMinutes)
+            exit 1
+        }
+        if (-not $announced) {
+            Add-Content -Path $log -Encoding utf8 -Value "----- another run is in progress; waiting for it -----"
+            $announced = $true
+        }
+        Start-Sleep -Seconds 30
+    }
+}
+
+try {
 $exitCode = Invoke-CiScraper "run $target --frequency $Frequency"
 
 if (-not $LocalOnly -and $exitCode -ne 2) {
@@ -73,6 +102,10 @@ if (-not $LocalOnly -and $exitCode -ne 2) {
         $checkExit = Invoke-CiScraper "sf-check"
         if ($checkExit -ne 0) { $exitCode = [Math]::Max($exitCode, 1) }
     }
+}
+
+} finally {
+    $lock.Dispose()
 }
 
 Add-Content -Path $log -Encoding utf8 -Value ("===== finished {0}  exit={1} =====" -f (Get-Date -Format "s"), $exitCode)
