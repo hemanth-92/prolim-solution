@@ -11,14 +11,15 @@ interactive /explore? pages are disallowed.
 
 from __future__ import annotations
 
-from typing import Iterator
-
-import pandas as pd
+from typing import TYPE_CHECKING, Iterator
 
 from ci_scraper.connectors.base import Connector
 from ci_scraper.errors import ConfigError, MissingDependency, ScraperError
 from ci_scraper.models import Record
 from ci_scraper.registry import register
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 HOST = "trends.google.com"
 MAX_TERMS = 5
@@ -51,6 +52,8 @@ def combine_batches(frames: list[pd.DataFrame], anchor: str) -> pd.DataFrame:
     Each frame: index = date, columns = terms (+ optional 'isPartial'). Returns one frame with
     all terms; values can exceed 100 after rescaling (only ratios matter for share of search).
     """
+    import pandas as pd   # comes with pytrends; importing it here keeps the core install pandas-free
+
     base = frames[0].copy()
     anchor_base = base[anchor].mean()
     for f in frames[1:]:
@@ -75,7 +78,7 @@ class GoogleTrends(Connector):
         geo = str(self.params.get("geo", self.client.client.country)).upper()
         lang = str(self.params.get("language", self.client.client.language))
         self.http.throttle(HOST)
-        # retries=0: pytrends' own retry uses an urllib3 argument removed in urllib3 2.x.
+        # No retries argument: pytrends' own retry uses an urllib3 argument removed in urllib3 2.x.
         client = TrendReq(hl=f"{lang}-{geo}", tz=0, timeout=(10, 30))
         client.build_payload(terms, timeframe=self.params.get("timeframe", "today 3-m"), geo=geo)
         df = client.interest_over_time()
@@ -84,6 +87,9 @@ class GoogleTrends(Connector):
         return df
 
     def fetch(self) -> Iterator[Record]:
+        _pytrends()            # a clear "install the trends extra" error before pandas is needed
+        import pandas as pd
+
         mapping = self.params["terms"]
         if not isinstance(mapping, dict) or not mapping:
             raise ConfigError(f"source '{self.source.id}': params.terms must be {{competitor_id: term}}")

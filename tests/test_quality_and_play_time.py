@@ -104,6 +104,19 @@ def test_play_reviews_watermark_handles_legacy_naive_state(monkeypatch):
 
 # ---- Google Trends ----------------------------------------------------------------------
 
+def test_connectors_load_without_pandas():
+    """pandas is not a core dependency, so loading the connectors must not need it."""
+    import os
+    import subprocess
+    import sys
+
+    code = ("import sys; sys.modules['pandas'] = None\n"   # makes `import pandas` fail
+            "from ci_scraper import registry\n"
+            "assert 'google_trends' in registry.available()\n")
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    subprocess.run([sys.executable, "-c", code], check=True, env=env)
+
+
 def test_trends_batches_share_an_anchor():
     from ci_scraper.connectors.google_trends import plan_batches
     assert plan_batches(list("abc")) == [["a", "b", "c"]]
