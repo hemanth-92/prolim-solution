@@ -31,6 +31,7 @@ auto_sources:
   news_max_age_days: 90      # ignore older articles
   news_full_text: true       # also fetch each new article's text (where robots.txt allows)
   store_reviews: true
+  # app_store_reviews: false  # Apple's robots.txt disallows its reviews feed, so off by default
   # review_languages: [es, fr]   # extra Google Play review languages besides client.language
   store_stats: true
   review_days: 183           # optional: keep N days of store reviews (first run backfills them)

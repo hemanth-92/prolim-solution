@@ -84,7 +84,54 @@ def test_unreadable_robots_txt_skips_the_site_without_blocking_it(monkeypatch):
     assert "flaky.example" not in news.blocked_hosts()     # asked again next run, not for 30 days
 
 
+# ---- rate limit across threads ---------------------------------------------------------
+
+def test_throttle_spaces_requests_to_a_host_across_threads(monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setattr(HttpClient, "_host_last_request", {})
+    http = HttpClient("ci-scraper/0.1", rate_limit_seconds=0.1)
+    starts = []
+
+    def request():
+        http.throttle("one.example")
+        starts.append(time.monotonic())
+
+    threads = [threading.Thread(target=request) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    gaps = [b - a for a, b in zip(sorted(starts), sorted(starts)[1:], strict=False)]
+    assert len(gaps) == 4 and min(gaps) >= 0.09     # one request per 0.1 s, never two at once
+
+
 # ---- news ------------------------------------------------------------------------------
+
+def test_articles_are_read_in_parallel(monkeypatch):
+    import threading
+    import time
+
+    lock, active, peak = threading.Lock(), [0], [0]
+
+    def get(url, **_):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        time.sleep(0.05)                       # a slow site
+        with lock:
+            active[0] -= 1
+        return Resp(f"<article><p>{LONG}</p></article>".encode())
+
+    http = FakeHttp(get)
+    urls = [f"https://site{i}.example/a" for i in range(6)]
+    found = news.fetch_articles(http, urls + [urls[0], None])
+    assert list(found) == urls                  # each link once, in order
+    assert all(a.text == LONG.strip() for a in found.values())
+    assert peak[0] > 1
+
+
 
 def _feed(*items):
     body = "".join(
@@ -142,8 +189,10 @@ def test_sites_that_refuse_us_are_skipped_for_later_runs():
 
 
 def test_a_site_that_hides_robots_txt_is_refusing_us(monkeypatch):
-    monkeypatch.setattr(HttpClient, "_robots_cache", {"https://walled.example": False,
-                                                      "https://rules.example": Protego.parse("User-agent: *\nDisallow: /\n")})
+    monkeypatch.setattr(HttpClient, "_robots_cache", {
+        "https://walled.example": False,
+        "https://rules.example": Protego.parse("User-agent: *\nDisallow: /\n"),
+    })
     http = HttpClient("ci-scraper/0.1", rate_limit_seconds=0)
     with pytest.raises(SiteRefused, match="refuses automated access"):
         http.before_request("https://walled.example/story")
@@ -294,6 +343,17 @@ def test_empty_js_page_is_retried_in_a_browser(monkeypatch):
     conn = _web(shell, render="http")
     assert list(conn.fetch()) == []          # an empty shell is reported, never stored
     assert "only 0 characters" in conn.warnings[0]
+
+
+def test_browser_gets_the_sources_own_timeout(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(web_page, "_fetch_browser_html",
+                        lambda url, **kw: seen.update(kw) or f"<p>{LONG}</p>")
+    conn = _web("", render="browser")
+    conn.http.timeout = 90.0       # a slow site's timeout_seconds, as default_http applies it
+    conn.http.before_request = lambda url: None
+    list(conn.fetch())
+    assert seen["timeout_ms"] == 90000
 
 
 def test_bot_checks_are_never_opened_in_a_browser(monkeypatch):

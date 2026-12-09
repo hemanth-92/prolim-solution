@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import time
+import calendar
 from datetime import datetime, timezone
 from typing import Any, Iterator
 from urllib.parse import parse_qs, quote_plus, urlsplit
@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 
 from ci_scraper.connectors.base import Connector
 from ci_scraper.models import Record
-from ci_scraper.news import Article, NewsFilter, earliest, fetch_article, word_pattern
+from ci_scraper.news import Article, NewsFilter, earliest, fetch_articles, word_pattern
 from ci_scraper.registry import register
 
 MAX_SEEN = 1000
@@ -27,7 +27,7 @@ def _plain(html: str | None) -> str:
 def _iso(struct: Any) -> str | None:
     if not struct:
         return None
-    return datetime.fromtimestamp(time.mktime(struct[:8] + (0,)) - time.timezone, timezone.utc).isoformat()
+    return datetime.fromtimestamp(calendar.timegm(struct), timezone.utc).isoformat()
 
 
 @register("rss_feed")
@@ -64,6 +64,7 @@ class RssFeed(Connector):
         feed_title = feed.feed.get("title") if feed.get("feed") else None
 
         new_keys: list[str] = []
+        picked = []
         for entry in feed.entries[:max_items]:
             key = self.entry_key(entry)
             if not key or key in seen_set:
@@ -73,11 +74,14 @@ class RssFeed(Connector):
             published_at = _iso(entry.get("published_parsed") or entry.get("updated_parsed"))
             if not wanted.accepts(f"{title} {summary}", published_at):
                 continue
-            source = entry.get("source") or {}
-            link = self.entry_link(entry)
             new_keys.append(key)
             seen_set.add(key)
-            article = fetch_article(self.http, link) if self.params.get("full_text") else Article()
+            picked.append((key, entry, title, summary, published_at, self.entry_link(entry)))
+
+        articles = fetch_articles(self.http, [p[5] for p in picked]) if self.params.get("full_text") else {}
+        for key, entry, title, summary, published_at, link in picked:
+            source = entry.get("source") or {}
+            article = articles.get(link, Article())
             published_at = earliest(published_at, article.published_at)
             if not wanted.fresh(published_at):
                 continue

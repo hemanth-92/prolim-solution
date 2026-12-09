@@ -67,9 +67,9 @@ def test_run_checks_statuses(tmp_path):
     for name, sev in (("a", "error"), ("b", "error"), ("c", "warn"), ("d", "error")):
         (tmp_path / f"{name}.sql").write_text(f"-- severity: {sev}\n-- description: {name}\nSELECT 1")
     checks = load_checks(tmp_path)
-    results = run_checks(_Conn([], [("k", 2)], [("k", 1)], RuntimeError("no such view")), checks)
+    results = run_checks(_Conn([], [(7, "k", 2)], [(1, "k", 1)], RuntimeError("no such view")), checks)
     assert [r.status for r in results] == ["PASS", "FAIL", "WARN", "ERROR"]
-    assert results[1].violations == 1 and results[1].sample == ("k", "2")
+    assert results[1].violations == 7 and results[1].sample == ("k", "2")
     assert "no such view" in results[3].message
 
 
@@ -235,7 +235,7 @@ def test_app_store_window_pages_until_cutoff():
 
     pages = {1: [entry(1, 5), entry(2, 100)], 2: [entry(3, 150), entry(4, 400)], 3: [entry(5, 500)]}
     http = FakeHttp(lambda url: Resp(payload={"feed": {"entry": pages[int(url.split("page=")[1].split("/")[0])]}}))
-    c = cfg(auto_sources={"news": False, "review_days": 183})
+    c = cfg(auto_sources={"news": False, "review_days": 183, "app_store_reviews": True})
     recs = list(make(c, "ios_reviews_acme", http).fetch())
     assert [r.record_key for r in recs] == ["r1", "r2", "r3"]
     assert len(http.calls) == 2                     # page 3 not requested: page 2 crossed the cutoff
@@ -251,7 +251,7 @@ def test_play_review_keywords_keep_matching_reviews_but_move_watermark(monkeypat
     rows[2]["content"] = "set-top box keeps rebooting"
     fake, _ = _fake_play([rows])
     monkeypatch.setattr(google_play, "_gps", lambda: fake)
-    c = cfg(auto_sources={"review_days": 183, "review_max": 3},
+    c = cfg(auto_sources={"review_days": 183, "review_max": 3, "app_store_reviews": True},
             competitors=[{"id": "acme", "name": "Acme", "apps": {"google_play": "com.acme", "app_store": "111"},
                           "review_keywords": ["DTH", "set-top box"]}])
     s = source(c, "play_reviews_acme")
@@ -274,7 +274,7 @@ def test_app_store_review_keywords_match_title_or_text():
 
     feed = [entry(1, "DTH recharge failed", "money gone"), entry(2, "bad", "5G drops"), entry(3, "meh", "dth is fine")]
     http = FakeHttp(lambda url: Resp(payload={"feed": {"entry": feed}}))
-    c = cfg(auto_sources={"news": False},
+    c = cfg(auto_sources={"news": False, "app_store_reviews": True},
             competitors=[{"id": "acme", "name": "Acme", "apps": {"app_store": "111"}, "review_keywords": ["dth"]}])
     conn = make(c, "ios_reviews_acme", http)
     assert [r.record_key for r in conn.fetch()] == ["r1", "r3"]

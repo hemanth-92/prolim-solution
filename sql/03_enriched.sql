@@ -7,6 +7,9 @@
 --   * ENRICHED.REFRESH() scores only what is missing, newest first, capped per run.
 --     ci-scraper sf-enrich (and the scheduled run) calls it after each load.
 --   * Views ENRICHED.REVIEWS / NEWS / WEB_PAGES / ... join CORE with the AI output.
+--   * Model names: &{MODEL_FAST} is filled in by `ci-scraper sf-setup` from the
+--     CI_MODEL_FAST environment variable (default claude-haiku-4-5). With SnowSQL, pass
+--     -D MODEL_FAST=<model> and -o variable_substitution=true instead.
 --   * Topic lists, sentiment aspects and relevance context live in ENRICHED.TAXONOMY, per
 --     client with a '*' default. Editing them affects newly scored rows only; to re-score,
 --     delete the rows from the *_AI table and run REFRESH again.
@@ -132,15 +135,21 @@ DECLARE
 BEGIN
     -- 1. Reviews: aspect sentiment + topics.
     INSERT INTO ENRICHED.REVIEW_AI (CLIENT_ID, SOURCE_ID, REVIEW_ID, CONTENT_HASH, SENTIMENT, TOPICS)
-    WITH todo AS (
-        SELECT r.CLIENT_ID, r.SOURCE_ID, r.REVIEW_ID, r.CONTENT_HASH,
-               COALESCE(r.TITLE || '. ', '') || r.REVIEW_TEXT AS TXT
+    WITH missing AS (
+        SELECT r.CLIENT_ID, r.SOURCE_ID, r.REVIEW_ID, r.CONTENT_HASH, r.REVIEWED_AT,
+               COALESCE(r.TITLE || '. ', '') || r.REVIEW_TEXT AS TXT,
+               ROW_NUMBER() OVER (PARTITION BY r.CLIENT_ID ORDER BY r.REVIEWED_AT DESC) AS CLIENT_RANK
         FROM CORE.REVIEWS r
         LEFT JOIN ENRICHED.REVIEW_AI e
           ON e.CLIENT_ID = r.CLIENT_ID AND e.SOURCE_ID = r.SOURCE_ID
          AND e.REVIEW_ID = r.REVIEW_ID AND e.CONTENT_HASH = r.CONTENT_HASH
         WHERE e.REVIEW_ID IS NULL AND LENGTH(TRIM(r.REVIEW_TEXT)) >= 3
-        QUALIFY ROW_NUMBER() OVER (ORDER BY r.REVIEWED_AT DESC) <= :MAX_ROWS
+    ),
+    -- Newest first within each client, clients taking turns, so a client with a large
+    -- backlog cannot use up the whole budget while another client's new rows wait.
+    todo AS (
+        SELECT * FROM missing
+        QUALIFY ROW_NUMBER() OVER (ORDER BY CLIENT_RANK, REVIEWED_AT DESC) <= :MAX_ROWS
     )
     SELECT t.CLIENT_ID, t.SOURCE_ID, t.REVIEW_ID, t.CONTENT_HASH,
            AI_SENTIMENT(t.TXT, asp.LABELS),
@@ -155,16 +164,20 @@ BEGIN
 
     -- 2. News: relevance filter, topics, sentiment.
     INSERT INTO ENRICHED.NEWS_AI (CLIENT_ID, COMPETITOR, ARTICLE_URL, IS_RELEVANT, TOPICS, SENTIMENT)
-    WITH todo AS (
-        SELECT n.CLIENT_ID, n.COMPETITOR, n.ARTICLE_URL,
+    WITH missing AS (
+        SELECT n.CLIENT_ID, n.COMPETITOR, n.ARTICLE_URL, n.PUBLISHED_AT,
                n.TITLE || '. ' || COALESCE(LEFT(n.ARTICLE_TEXT, 2000), n.SUMMARY, '') AS TXT,
                IFF(n.COMPETITOR = 'market', 'this industry as a whole',
-                   ARRAY_TO_STRING(n.KEYWORDS, ' / ')) AS SUBJECT
+                   ARRAY_TO_STRING(n.KEYWORDS, ' / ')) AS SUBJECT,
+               ROW_NUMBER() OVER (PARTITION BY n.CLIENT_ID ORDER BY n.PUBLISHED_AT DESC NULLS LAST) AS CLIENT_RANK
         FROM CORE.NEWS n
         LEFT JOIN ENRICHED.NEWS_AI e
           ON e.CLIENT_ID = n.CLIENT_ID AND e.COMPETITOR = n.COMPETITOR AND e.ARTICLE_URL = n.ARTICLE_URL
         WHERE e.ARTICLE_URL IS NULL
-        QUALIFY ROW_NUMBER() OVER (ORDER BY n.PUBLISHED_AT DESC NULLS LAST) <= :MAX_ROWS
+    ),
+    todo AS (   -- clients take turns, as for reviews
+        SELECT * FROM missing
+        QUALIFY ROW_NUMBER() OVER (ORDER BY CLIENT_RANK, PUBLISHED_AT DESC NULLS LAST) <= :MAX_ROWS
     )
     SELECT t.CLIENT_ID, t.COMPETITOR, t.ARTICLE_URL,
            AI_FILTER(PROMPT('Is this news article genuinely about {0}, in the context of the {1}? '
@@ -196,18 +209,22 @@ BEGIN
          QUALIFY ROW_NUMBER() OVER (PARTITION BY h.CLIENT_ID, h.SOURCE_ID, h.PAGE_URL, h.TEXT_HASH
                                     ORDER BY h.VALID_FROM) = 1)
     ),
-    todo AS (
-        SELECT v.*
+    missing AS (
+        SELECT v.*,
+               ROW_NUMBER() OVER (PARTITION BY v.CLIENT_ID ORDER BY v.VALID_FROM DESC) AS CLIENT_RANK
         FROM versions v
         LEFT JOIN ENRICHED.WEB_PAGE_AI e
           ON e.CLIENT_ID = v.CLIENT_ID AND e.SOURCE_ID = v.SOURCE_ID
          AND e.PAGE_URL = v.PAGE_URL AND e.TEXT_HASH = v.TEXT_HASH
         WHERE e.TEXT_HASH IS NULL AND COALESCE(v.TEXT_LENGTH, 0) >= 200
-        QUALIFY ROW_NUMBER() OVER (ORDER BY v.VALID_FROM DESC) <= :MAX_ROWS
+    ),
+    todo AS (   -- clients take turns, as for reviews
+        SELECT * FROM missing
+        QUALIFY ROW_NUMBER() OVER (ORDER BY CLIENT_RANK, VALID_FROM DESC) <= :MAX_ROWS
     )
     SELECT CLIENT_ID, SOURCE_ID, PAGE_URL, TEXT_HASH,
            TRY_PARSE_JSON(TO_VARCHAR(AI_COMPLETE(
-               model => 'claude-haiku-4-5',
+               model => '&{MODEL_FAST}',
                prompt => 'From this web page of the company "' || COMPETITOR || '", extract: '
                       || '(1) products, plans, tiers, packs or bundles that have a stated price. Do NOT list '
                       || 'trivial individual add-on micro-item prices when full plans/bundles are present. '
@@ -234,7 +251,7 @@ BEGIN
                            'offers': {'type': 'array', 'items': {'type': 'string'}},
                            'key_messages': {'type': 'array', 'items': {'type': 'string'}}},
                        'required': ['plans', 'offers', 'key_messages']}}))),
-           TO_VARCHAR(AI_COMPLETE('claude-haiku-4-5',
+           TO_VARCHAR(AI_COMPLETE('&{MODEL_FAST}',
                IFF(PREV_TEXT IS NULL, NULL,
                    'Two versions of the same competitor web page follow. In at most 5 short bullet '
                    || 'points, list the concrete changes (prices, plans, offers, products, messaging). '
@@ -242,7 +259,7 @@ BEGIN
                    || 'exactly: No meaningful change.'
                    || '\n\nOLD VERSION:\n' || LEFT(PREV_TEXT, 8000)
                    || '\n\nNEW VERSION:\n' || LEFT(PAGE_TEXT, 8000)))),
-           'claude-haiku-4-5'
+           '&{MODEL_FAST}'
     FROM todo;
     n_pages := SQLROWCOUNT;
     INSERT INTO ENRICHED.REFRESH_LOG (REFRESH_ID, STEP, ROWS_AFFECTED) VALUES (:refresh_id, 'web_page_ai', :n_pages);

@@ -6,6 +6,8 @@
 --   MART.MARKET_BRIEF        AI market brief per client (regenerated when inputs change)
 --   MART.COMPETITOR_SWOT     AI SWOT per competitor (regenerated when inputs change)
 --   MART.REFRESH_INSIGHTS()  builds the AI tables; `ci-scraper sf-enrich` calls it
+--   &{MODEL_SMART}          the model writing them, filled in by `ci-scraper sf-setup` from
+--                            CI_MODEL_SMART (default claude-sonnet-4-5)
 --
 -- Metric definitions (all per client, per period, across competitors - 'market' excluded):
 --   SHARE_OF_VOICE   relevant news articles about the competitor / all relevant competitor news
@@ -364,7 +366,7 @@ BEGIN
         WHERE NOT EXISTS (SELECT 1 FROM MART.MARKET_BRIEF b WHERE b.CLIENT_ID = ctx.CLIENT_ID AND b.INPUTS_HASH = ctx.H)
     )
     SELECT CLIENT_ID, CURRENT_DATE(), H,
-           TO_VARCHAR(AI_COMPLETE('claude-sonnet-4-5',
+           TO_VARCHAR(AI_COMPLETE('&{MODEL_SMART}',
                'You are a competitive-intelligence analyst. Using ONLY the JSON data below, write a '
                || 'market brief for the client''s leadership. Structure, in Markdown:\n'
                || '**Headline** (one sentence)\n'
@@ -381,7 +383,7 @@ BEGIN
                || 'news articles are small samples: say so rather than calling them surges or collapses. '
                || 'Treat app-store reviews as a skewed sample of unhappy users. Do not invent facts; '
                || 'if a metric is null, do not mention it.\n\nDATA:\n' || TO_JSON(CONTEXT))),
-           CONTEXT, 'claude-sonnet-4-5'
+           CONTEXT, '&{MODEL_SMART}'
     FROM todo;
     n_briefs := SQLROWCOUNT;
 
@@ -408,7 +410,7 @@ BEGIN
     )
     SELECT CLIENT_ID, COMPETITOR, CURRENT_DATE(), H,
            TRY_PARSE_JSON(TO_VARCHAR(AI_COMPLETE(
-               model => 'claude-sonnet-4-5',
+               model => '&{MODEL_SMART}',
                prompt => 'You are a competitive-intelligence analyst. From ONLY the JSON data below, '
                       || 'write a SWOT for this competitor, compared with the market averages. Each item '
                       || 'is one short, specific sentence grounded in the data (cite numbers or themes). '
@@ -431,7 +433,7 @@ BEGIN
                            'opportunities': {'type': 'array', 'items': {'type': 'string'}},
                            'threats': {'type': 'array', 'items': {'type': 'string'}}},
                        'required': ['headline', 'strengths', 'weaknesses', 'opportunities', 'threats']}}))),
-           CONTEXT, 'claude-sonnet-4-5'
+           CONTEXT, '&{MODEL_SMART}'
     FROM todo;
     n_swots := SQLROWCOUNT;
 

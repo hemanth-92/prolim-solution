@@ -32,6 +32,8 @@ class FakeCursor:
     def fetchall(self):
         if self._last.startswith("SELECT DISTINCT RUN_ID"):
             return list(self.conn.loaded_sources)
+        if self._last.startswith("SELECT RUN_ID FROM RAW.RUNS"):
+            return [(r,) for r in self.conn.logged_runs]
         n = len(self.conn.uploaded[-1]) if self.conn.uploaded else 0
         if self.conn.already_loaded:
             return [("Copy executed with 0 files processed.",)]
@@ -46,6 +48,7 @@ class FakeConn:
         self.statements, self.uploaded = [], []
         self.already_loaded = already_loaded
         self.loaded_sources = []   # (run_id, source_id) pairs already in RAW.RECORDS
+        self.logged_runs = []      # run ids already in RAW.RUNS
         self.closed = False
 
     def cursor(self):
@@ -89,6 +92,41 @@ def test_log_run_merges_on_run_id():
     sql, params = conn.statements[0]
     assert sql.startswith("MERGE INTO RAW.RUNS") and "WHEN NOT MATCHED" in sql
     assert json.loads(params[0])["run_id"] == "r1"
+
+
+def test_sink_leaves_a_borrowed_connection_open():
+    conn = FakeConn()
+    SnowflakeSink(conn, owns_conn=False).close()
+    assert not conn.closed
+
+
+def test_backfill_sends_only_runs_missing_from_raw_runs(tmp_path):
+    d = tmp_path / "acme"
+    d.mkdir()
+    (d / "_runs.jsonl").write_text("".join(json.dumps({"run_id": r, "client_id": "acme"}) + "\n"
+                                           for r in ("r1", "r2", "r3")), encoding="utf-8")
+    conn = FakeConn()
+    conn.logged_runs = ["r1", "r2"]
+    assert backfill_client_dir(SnowflakeSink(conn), d) == (0, 0, 1)
+    merged = [json.loads(p[0])["run_id"] for s, p in conn.statements if s.startswith("MERGE INTO RAW.RUNS")]
+    assert merged == ["r3"]
+
+
+def test_competitors_are_upserted_in_one_statement():
+    from ci_scraper.config import ClientConfig
+    from ci_scraper.sinks.snowflake import sync_competitors
+
+    cfg = ClientConfig.model_validate({
+        "client": {"id": "acme", "name": "Acme", "own_brands": [{"id": "acme_go", "name": "Acme Go"}]},
+        "competitors": [{"id": "acme", "name": "Acme", "is_client": True},
+                        {"id": "rival", "name": "Rival", "website": "https://rival.example"}],
+        "sources": [{"id": "s", "type": "rss_feed", "params": {"url": "https://f.example"}}]})
+    conn = FakeConn()
+    assert sync_competitors(conn, cfg) == 4          # 2 competitors, 1 own brand, market
+    (sql, params), = conn.statements
+    assert sql.startswith("MERGE INTO RAW.COMPETITORS") and sql.count("(%s, %s, %s, %s, %s, %s, %s)") == 4
+    assert params[7:14] == ["acme", "rival", "Rival", "direct", False, "https://rival.example", 2]
+    assert params[-7:] == ["acme", "market", "Market (industry)", "market", False, None, 4]
 
 
 def test_backfill_loads_run_files_and_runs_log(tmp_path):

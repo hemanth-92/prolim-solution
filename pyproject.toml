@@ -24,9 +24,15 @@ dependencies = [
 snowflake = ["snowflake-connector-python>=3.10"]
 browser = ["playwright>=1.44"]
 trends = ["pytrends>=4.9"]
-dev = ["pytest>=8"]
-# Local dashboard dev; pinned to match Streamlit in Snowflake.
-dashboard = ["streamlit==1.52.2", "altair==6.3.0", "pandas<3", "snowflake-connector-python>=3.10"]
+dev = ["pytest>=8", "ruff>=0.8"]
+# Local dashboard dev; pinned to match Streamlit in Snowflake, whose runtime is Python 3.11
+# (altair 6.3 needs 3.11+). The scraper itself still supports 3.10.
+dashboard = [
+    "streamlit==1.52.2; python_version >= '3.11'",
+    "altair==6.3.0; python_version >= '3.11'",
+    "pandas<3",
+    "snowflake-connector-python>=3.10",
+]
 all = [
     "snowflake-connector-python>=3.10",
     "playwright>=1.44",
@@ -40,6 +46,19 @@ ci-scraper = "ci_scraper.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# UI copy and SQL strings; wrapping them would not make them easier to read.
+"apps/ci_dashboard/streamlit_app.py" = ["E501"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+# content.py ignores it too; pytest resets warning filters for each test.
+filterwarnings = ["ignore::bs4.XMLParsedAsHTMLWarning"]

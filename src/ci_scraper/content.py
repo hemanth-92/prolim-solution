@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import json
 import re
+import warnings
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
+
+# Pages are read as HTML on purpose, also when a server sends XHTML or an XML document.
+warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
 
 MIN_TEXT = 200            # shorter than this, a page has no real content
 MIN_ARTICLE = 300
@@ -24,9 +28,11 @@ _CHALLENGE = re.compile(r"sucuri_cloudproxy|_cf_chl_opt|_Incapsula_Resource|capt
 _PRICE_IN_TEXT = re.compile(
     r"(?:[$€£¥₹₩₽₺₫฿₪₦]|\b(?:rs\.?|[A-Z]{3}))\s?\d|\d\s?(?:[€₽₫₺]|(?:USD|EUR|GBP|INR|AED|SAR|zł|kr)\b)")
 _CODES = "AED|AUD|BRL|CAD|CHF|CNY|EUR|GBP|IDR|INR|JPY|MXN|MYR|PHP|PLN|SAR|SEK|SGD|THB|TRY|USD|ZAR"
-_PRICE = re.compile(rf"(?:[$€£¥₹₩₽₺₫฿₪₦]|\b(?:rs\.?|{_CODES}))\s?\d[\d,.]*|\d[\d,.]*\s?(?:[€₽₫₺]|(?:{_CODES}|zł|kr)\b)", re.I)
+_PRICE = re.compile(rf"(?:[$€£¥₹₩₽₺₫฿₪₦]|\b(?:rs\.?|{_CODES}))\s?\d[\d,.]*"
+                    rf"|\d[\d,.]*\s?(?:[€₽₫₺]|(?:{_CODES}|zł|kr)\b)", re.I)
 _NAME_KEYS = ("name", "title", "planName", "productName", "displayName", "packName")
-_PRICE_KEY = re.compile(r"^(price|amount|mrp|(sale|offer|selling|list|monthly|annual|final|current|base)_?price)$", re.I)
+_PRICE_KEY = re.compile(
+    r"^(price|amount|mrp|(sale|offer|selling|list|monthly|annual|final|current|base)_?price)$", re.I)
 
 
 def squash(text: str) -> str:

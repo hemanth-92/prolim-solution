@@ -21,8 +21,7 @@ configs/clients/<client>.yaml
 Requires Python 3.10 or newer (the venv uses 3.11 through `uv`).
 
 ```powershell
-uv venv .venv --python 3.11
-uv pip install --python .venv\Scripts\python.exe -e ".[snowflake,trends,browser,dev]"
+uv sync --python 3.11 --extra snowflake --extra trends --extra browser --extra dev   # versions from uv.lock
 .venv\Scripts\python.exe -m playwright install chromium     # for JS-only pages (Tata Play packs, Sun Direct)
 .venv\Scripts\Activate.ps1                                   # after this, `ci-scraper` is on PATH
 ```
@@ -32,9 +31,9 @@ uv pip install --python .venv\Scripts\python.exe -e ".[snowflake,trends,browser,
 | `snowflake` | `sf-*` commands and `pipeline` |
 | `trends` | `google_trends` source (share of search) |
 | `browser` | pages that only render with JavaScript (`render: auto` / `browser`) |
-| `dev` | `pytest` |
+| `dev` | `pytest`, `ruff` |
 
-> **OneDrive note:** the project lives in a synced OneDrive folder. If `uv pip install` fails with *Access is denied* on a `.dist-info` folder, pause OneDrive syncing and retry. Or install just the missing package, e.g. `uv pip install --python .venv\Scripts\python.exe "playwright>=1.44"`.
+> **OneDrive note:** the project lives in a synced OneDrive folder. If `uv sync` fails with *Access is denied* on a `.dist-info` folder, pause OneDrive syncing and retry.
 
 Check that the setup works:
 
@@ -69,6 +68,8 @@ ci-scraper sf-setup --only 02      # re-apply a single file
 ```
 
 Cortex AI must be available in the account's region. A trial account blocked it; see `sessions/2026-11-20_phase3-ai-enrichment.md`.
+
+The AI models are set when the SQL is applied: `CI_MODEL_FAST` (row scoring and page extraction, default `claude-haiku-4-5`) and `CI_MODEL_SMART` (market brief and SWOT, default `claude-sonnet-4-5`). To switch, set them in `.env` and run `ci-scraper sf-setup --only 03` and `--only 05`.
 
 ---
 
@@ -119,7 +120,7 @@ The per-source summary at the end is the thing to read:
 ```
   ok      play_reviews_tata_play              2170 records    30.2s
   warn    news_sun_direct_sun_direct_go          0 records     4.2s  source returned nothing
-  skipped ios_reviews_tata_play                  0 records     0.0s  robots.txt disallows ...
+  skipped web_rival_offers                       0 records     0.0s  robots.txt disallows ...
   failed  web_trai_performance_reports           0 records   109.1s  ConnectionError: ... Read timed out.
   total: 29197 records, 1 failed source(s), 9 warning(s)
 ```
@@ -252,7 +253,7 @@ List them with their parameters: `ci-scraper connectors`.
 
 ### 6.1 Known limitations (dry run of 2026-12-07)
 
-- **App Store reviews are skipped.** Apple's robots.txt disallows the reviews feed, so iOS listing stats still arrive but iOS reviews do not. Google Play is the customer-voice source.
+- **No App Store reviews.** Apple's robots.txt disallows the reviews feed, so `auto_sources` no longer generates `ios_reviews_*` sources (`app_store_reviews: true` brings them back; with `respect_robots` on they are skipped). iOS listing stats still arrive. Google Play is the customer-voice source.
 - **JS-only pages** (Tata Play packs, Sun Direct home) need Playwright and Chromium (1.1). Without them the source shows `warn ... this page needs a browser`.
   News articles built with JavaScript (e.g. ptinews.com) also use it; without it they keep their title and summary but get no `article_text`. A bot check (Cloudflare, Sucuri) is never opened in the browser.
 - **Some news keywords return nothing** ("Sun Direct DTH", "Sun Direct GO", "Prasar Bharati DTH"). Rephrase or remove them in the YAML.

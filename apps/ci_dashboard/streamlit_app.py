@@ -154,7 +154,7 @@ def load(name: str, client: str) -> pd.DataFrame:
 
 @st.cache_data(ttl=600, show_spinner=False)
 def clients() -> list[str]:
-    return query("SELECT DISTINCT client_id FROM RAW.RECORDS ORDER BY 1")["client_id"].tolist()
+    return query("SELECT DISTINCT client_id FROM RAW.COMPETITORS ORDER BY 1")["client_id"].tolist()
 
 
 def theme_mode() -> str:
@@ -210,7 +210,7 @@ store_label = f4.selectbox("Store", ["All stores", "Google Play", "App Store"])
 STORE = {"Google Play": "google_play", "App Store": "app_store"}.get(store_label)
 picked_ids = {cid for cid, n in NAMES.items() if n in picked} | {"market"}
 
-for name, df in data.items():
+for df in data.values():
     if "competitor" in df:
         df["competitor_name"] = df["competitor"].map(name_of)
 
@@ -683,8 +683,8 @@ with tab_pricing:
         st.info("No prices extracted yet. Add pricing pages as `web_page` sources and run `sf-enrich`.")
     else:
         p = prices.copy()
-        st.caption("Plans and prices read from competitors' own pricing pages by Cortex AI "
-                   "(claude-haiku-4-5), refreshed when a page changes. Network capacity fee and taxes "
+        st.caption("Plans and prices read from competitors' own pricing pages by Cortex AI, "
+                   "refreshed when a page changes. Network capacity fee and taxes "
                    "may be extra; see details.")
         k1, k2, k3 = st.columns(3)
         k1.metric("Plans tracked", f"{len(p):,}")

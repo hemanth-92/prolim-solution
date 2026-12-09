@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -17,8 +18,10 @@ log = logging.getLogger(__name__)
 
 
 class HttpClient:
-    # Shared across instances so two sources hitting the same host stay throttled.
+    # Shared across instances so two sources hitting the same host stay throttled; the time
+    # of the latest request each host was given (possibly still in the future: a reserved slot).
     _host_last_request: dict[str, float] = {}
+    _throttle_lock = threading.Lock()
     # Per site: its rules; True = no robots.txt, all allowed; False = it refuses us (401/403);
     # a str = why robots.txt could not be read (5xx, network error), so nothing is fetched.
     _robots_cache: dict[str, Protego | bool | str] = {}
@@ -88,12 +91,15 @@ class HttpClient:
 
     # -- throttling -----------------------------------------------------------
     def _throttle(self, host: str) -> None:
-        last = self._host_last_request.get(host)
-        if last is not None:
-            wait = self.rate_limit_seconds - (time.monotonic() - last)
-            if wait > 0:
-                time.sleep(wait)
-        self._host_last_request[host] = time.monotonic()
+        # Threads fetching articles at once each take the next free slot for the host, so a
+        # host still gets at most one request per rate_limit_seconds.
+        with self._throttle_lock:
+            now = time.monotonic()
+            last = self._host_last_request.get(host)
+            start = now if last is None else max(now, last + self.rate_limit_seconds)
+            self._host_last_request[host] = start
+        if start > now:
+            time.sleep(start - now)
 
     def throttle(self, host: str) -> None:
         """Rate-limit only; for libraries that make their own requests to ``host``."""
@@ -111,6 +117,10 @@ class HttpClient:
                                        "nothing is fetched from the site until it can be")
             raise RobotsDisallowed(f"robots.txt disallows {url}")
         self._throttle(urlsplit(url).netloc)
+
+    def close(self) -> None:
+        self.session.close()
+        self._once.close()
 
     def get(self, url: str, *, retry: bool = True, **kwargs) -> requests.Response:
         self.before_request(url)

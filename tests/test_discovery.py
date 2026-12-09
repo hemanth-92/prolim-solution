@@ -56,7 +56,8 @@ class Archive:
 def history(monkeypatch, copies, state=None):
     archive = Archive(copies)
     monkeypatch.setattr(web_archive, "archive_client", lambda *_: archive)
-    conn = make(cfg(competitors=COMP, auto_sources={"price_history_years": 100}), "price_history_rival", Http(None), state)
+    c = cfg(competitors=COMP, auto_sources={"price_history_years": 100})
+    conn = make(c, "price_history_rival", Http(None), state)
     return conn, list(conn.fetch()), archive
 
 
@@ -103,7 +104,8 @@ def site(urls, robots=b"Sitemap: https://www.rival.example/index.xml", index=Non
             return Resp(index or b"<sitemapindex><sitemap><loc>https://www.rival.example/a.xml.gz</loc></sitemap></sitemapindex>")
         if url.endswith("a.xml.gz"):
             r = Resp()
-            r.content = gzip.compress(("<urlset>" + "".join(f"<url><loc>{u}</loc></url>" for u in urls) + "</urlset>").encode())
+            body = "<urlset>" + "".join(f"<url><loc>{u}</loc></url>" for u in urls) + "</urlset>"
+            r.content = gzip.compress(body.encode())
             return r
         if pages and url in pages:
             return Resp(pages[url])

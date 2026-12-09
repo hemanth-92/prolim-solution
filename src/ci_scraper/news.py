@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import Any, NamedTuple
+from typing import Any, Iterable, NamedTuple
 from urllib.parse import urlsplit
 
 import requests
@@ -19,6 +21,7 @@ log = logging.getLogger(__name__)
 ARTICLE_TIMEOUT = 12
 MAX_ARTICLE_CHARS = 3000
 BLOCK_DAYS = 30            # a site that refused us is asked again after this long
+ARTICLE_WORKERS = 6        # articles read at once; each site keeps its own rate limit
 
 # MSN pages are built in the browser, so their HTML has no article. MSN's content API has the
 # syndicated text, its date and the publisher's own address. Only "ar-" links are articles;
@@ -39,21 +42,28 @@ _articles: dict[str, Article] = {}
 _bad_hosts: set[str] = set()
 # False once Playwright turned out to be missing, so it is not tried for every article.
 _browser_ready = True
-# Sites that refused us (401/403 on the article or on robots.txt, or a bot check), and the day they did. Kept between runs by the runner,
-# so a site that blocks scrapers is not asked again every day.
+# Sites that refused us (401/403 on the article or on robots.txt, or a bot check), and the day
+# they did. Kept between runs by the runner, so a site that blocks scrapers is not asked again
+# every day.
 _blocked: dict[str, str] = {}
+# Articles are read by several threads (fetch_articles); this guards the state above.
+_lock = threading.Lock()
+# One browser at a time: each render starts its own Chromium.
+_browser_slot = threading.Semaphore(1)
 
 
 def load_blocked_hosts(saved: dict[str, Any]) -> None:
     """Start a run with the sites that refused us in the last BLOCK_DAYS days."""
     since = (datetime.now(timezone.utc) - timedelta(days=BLOCK_DAYS)).date().isoformat()
-    _blocked.clear()
-    _blocked.update({h: d for h, d in saved.items() if isinstance(d, str) and d >= since})
+    with _lock:
+        _blocked.clear()
+        _blocked.update({h: d for h, d in saved.items() if isinstance(d, str) and d >= since})
 
 
 def blocked_hosts() -> dict[str, str]:
     """The sites that refused us, to save for the next run."""
-    return dict(sorted(_blocked.items()))
+    with _lock:
+        return dict(sorted(_blocked.items()))
 
 
 def word_pattern(phrase: str) -> re.Pattern:
@@ -102,8 +112,9 @@ def _rendered(http, url: str) -> str | None:
     if not _browser_ready:
         return None
     try:
-        http.before_request(url)       # robots.txt and rate limit, as for any other request
-        return browser.fetch_browser_html(url, user_agent=http.user_agent, timeout_ms=ARTICLE_TIMEOUT * 1000)
+        with _browser_slot:
+            http.before_request(url)   # robots.txt and rate limit, as for any other request
+            return browser.fetch_browser_html(url, user_agent=http.user_agent, timeout_ms=ARTICLE_TIMEOUT * 1000)
     except browser.BrowserUnavailable:
         log.info("Articles built with JavaScript are skipped: install the [browser] extra to read them")
         _browser_ready = False
@@ -157,7 +168,8 @@ def _msn_article(http, url: str) -> Article:
 
 def _block(host: str, why: str) -> None:
     log.info("%s refused us (%s); not asking again for %d days", host, why, BLOCK_DAYS)
-    _blocked[host] = datetime.now(timezone.utc).date().isoformat()
+    with _lock:
+        _blocked[host] = datetime.now(timezone.utc).date().isoformat()
 
 
 def fetch_article(http, url: str | None) -> Article:
@@ -165,10 +177,11 @@ def fetch_article(http, url: str | None) -> Article:
     if not url or not url.startswith(("http://", "https://")):
         return Article()
     host = urlsplit(url).netloc.lower()
-    if url in _articles:
-        return _articles[url]
-    if host in _bad_hosts or host in _blocked:
-        return Article()
+    with _lock:
+        if url in _articles:
+            return _articles[url]
+        if host in _bad_hosts or host in _blocked:
+            return Article()
     article = Article()
     try:
         article = _msn_article(http, url) if _is_msn(host) else _page_article(http, url)
@@ -183,9 +196,23 @@ def fetch_article(http, url: str | None) -> Article:
         if status in (401, 403):
             _block(host, f"HTTP {status}")
         elif status == 429:
-            _bad_hosts.add(host)
+            with _lock:
+                _bad_hosts.add(host)
     except requests.RequestException as e:
         log.info("Skipping article text from %s: %s", host, type(e).__name__)
-        _bad_hosts.add(host)
-    _articles[url] = article
+        with _lock:
+            _bad_hosts.add(host)
+    with _lock:
+        _articles[url] = article
     return article
+
+
+def fetch_articles(http, urls: Iterable[str | None]) -> dict[str, Article]:
+    """fetch_article for many links at once: {url: Article}. Waiting for slow sites is what
+    takes the time, so several are read in parallel; each site keeps its own rate limit."""
+    todo = list(dict.fromkeys(u for u in urls if u))
+    if len(todo) <= 1:
+        return {u: fetch_article(http, u) for u in todo}
+    with ThreadPoolExecutor(max_workers=min(ARTICLE_WORKERS, len(todo)),
+                            thread_name_prefix="article") as pool:
+        return dict(zip(todo, pool.map(lambda u: fetch_article(http, u), todo), strict=True))

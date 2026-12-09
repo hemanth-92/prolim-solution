@@ -43,6 +43,7 @@ class Resp:
 
 class FakeHttp:
     rate_limit_seconds = 0.0
+    timeout = 30.0
 
     def __init__(self, responses):
         self.responses = responses
@@ -77,10 +78,15 @@ def test_auto_sources_are_generated_from_keywords_and_apps():
     c = cfg(auto_sources={})
     assert {s.id for s in c.sources} == {
         "news_market_widgets_india", "news_acme_acme", "news_rival_rival", "news_rival_rival_plus",
-        "play_reviews_acme", "play_app_acme", "ios_reviews_acme", "ios_app_acme",
+        "play_reviews_acme", "play_app_acme", "ios_app_acme",
     }
     assert source(c, "news_rival_rival_plus").competitor == "rival"
     validate_sources(c)
+
+
+def test_app_store_reviews_are_opt_in():
+    """Apple's robots.txt disallows the reviews feed, so the source is only generated on request."""
+    assert "ios_reviews_acme" in {s.id for s in cfg(auto_sources={"app_store_reviews": True}).sources}
 
 
 def test_config_without_any_source_is_rejected():
@@ -147,7 +153,7 @@ def test_app_store_reviews_parse_and_drop_author():
              "updated": {"label": "2026-11-01T00:00:00-07:00"}, "author": {"name": {"label": "Someone"}}}
     pages = {1: {"feed": {"entry": [entry]}}, 2: {"feed": {}}}
     http = FakeHttp(lambda url: Resp(payload=pages[int(url.split("page=")[1].split("/")[0])]))
-    c = cfg(auto_sources={"news": False})
+    c = cfg(auto_sources={"news": False, "app_store_reviews": True})
     records = list(make(c, "ios_reviews_acme", http).fetch())
     assert len(records) == 1 and records[0].payload["rating"] == 2
     assert "Someone" not in records[0].to_json()
@@ -259,6 +265,20 @@ def test_source_timeout_overrides_default():
                      {"id": "fast", "type": "rss_feed", "params": {"url": "https://y"}}])
     assert default_http(c, source(c, "slow")).timeout == 90
     assert default_http(c, source(c, "fast")).timeout == c.defaults.timeout_seconds
+
+
+def test_runner_closes_each_sources_http_client(tmp_path):
+    closed = []
+
+    class ClosingHttp(FakeHttp):
+        def close(self):
+            closed.append(self)
+
+    c = cfg(sources=[{"id": "a", "type": "rss_feed", "params": {"url": "https://f.example/a"}},
+                     {"id": "b", "type": "rss_feed", "params": {"url": "https://f.example/b"}}])
+    run_client(c, [JsonlSink(tmp_path / "out")], LocalStateStore(tmp_path / "state"),
+               http_factory=lambda *_: ClosingHttp(Resp(RSS)))
+    assert len(closed) == 2
 
 
 def test_state_lock_lets_one_run_of_a_client_in_at_a_time(tmp_path):

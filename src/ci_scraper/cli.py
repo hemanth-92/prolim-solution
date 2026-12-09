@@ -1,4 +1,5 @@
-"""Command line: ci-scraper init-client | pipeline | run | validate | sf-setup | sf-load | sf-enrich | sf-check | sf-deploy-app | connectors | clients."""
+"""Command line: ci-scraper init-client | pipeline | run | validate | sf-setup | sf-load |
+sf-enrich | sf-check | sf-deploy-app | connectors | clients."""
 
 from __future__ import annotations
 
@@ -90,6 +91,30 @@ def cmd_validate(args) -> int:
     return 0
 
 
+# Placeholders in sql/*.sql, as SnowSQL writes variables: &{NAME} -> (environment variable, default).
+# The AI models are named in one place; set the variable and re-run sf-setup to switch.
+SQL_VARIABLES = {
+    "MODEL_FAST": ("CI_MODEL_FAST", "claude-haiku-4-5"),      # per-row extraction and summaries
+    "MODEL_SMART": ("CI_MODEL_SMART", "claude-sonnet-4-5"),   # market brief and SWOT
+}
+_SQL_VARIABLE = re.compile(r"&\{([A-Za-z_]+)\}")
+
+
+def render_sql(text: str) -> str:
+    """Fill in the &{NAME} placeholders of a setup SQL file."""
+    def value(m: re.Match) -> str:
+        name = m.group(1)
+        if name not in SQL_VARIABLES:
+            raise ScraperError(f"Unknown SQL variable &{{{name}}}; known: {', '.join(SQL_VARIABLES)}")
+        env, default = SQL_VARIABLES[name]
+        v = os.environ.get(env, "").strip() or default
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", v):
+            raise ScraperError(f"{env}={v!r} is not a model name")
+        return v
+
+    return _SQL_VARIABLE.sub(value, text)
+
+
 def cmd_sf_setup(args) -> int:
     from ci_scraper.snowflake_conn import connect
 
@@ -105,7 +130,7 @@ def cmd_sf_setup(args) -> int:
         cur.execute("USE DATABASE IDENTIFIER(%s)", (database,))
         for f in files:
             print(f"{f.name}")
-            for c in conn.execute_string(f.read_text(encoding="utf-8")):
+            for c in conn.execute_string(render_sql(f.read_text(encoding="utf-8"))):
                 print(f"  {c.fetchone()[0]}")
         print(f"OK  {database}: {len(files)} file(s) applied")
     return 0
@@ -187,6 +212,8 @@ def cmd_sf_deploy_app(args) -> int:
         warehouse = args.warehouse or cur.execute("SELECT CURRENT_WAREHOUSE()").fetchone()[0]
         if not warehouse:
             raise ScraperError("No warehouse: set SNOWFLAKE_WAREHOUSE or pass --warehouse")
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", warehouse):
+            raise ScraperError(f"Invalid warehouse name {warehouse!r}")
         for f in APP_FILES:
             uri = "file://" + (src / f).resolve().as_posix()
             cur.execute(f"PUT '{uri}' {stage_dir} AUTO_COMPRESS=FALSE OVERWRITE=TRUE")
@@ -199,7 +226,7 @@ def cmd_sf_deploy_app(args) -> int:
             (args.title,),
         )
         cur.execute(f"DESCRIBE STREAMLIT APP.{name}")
-        info = dict(zip([d[0].lower() for d in cur.description], cur.fetchone()))
+        info = dict(zip([d[0].lower() for d in cur.description], cur.fetchone(), strict=True))
         print(f"  runtime: {info.get('runtime_name') or 'warehouse'}")
         db = cur.execute("SELECT CURRENT_DATABASE()").fetchone()[0]
         org, acct = cur.execute("SELECT CURRENT_ORGANIZATION_NAME(), CURRENT_ACCOUNT_NAME()").fetchone()
@@ -302,7 +329,7 @@ def cmd_pipeline(args) -> int:
         return worst
 
     with connect() as conn:
-        sink = SnowflakeSink(conn)
+        sink = SnowflakeSink(conn, owns_conn=False)   # conn is used for enrich and checks next
         try:
             for cfg in configs:
                 client_dir = Path(args.out_dir) / cfg.client.id
@@ -313,7 +340,7 @@ def cmd_pipeline(args) -> int:
                 print(f"OK  {cfg.client.id}: {files} file(s), {rows} new row(s) -> RAW.RECORDS, "
                       f"{runs} run(s) -> RAW.RUNS, {n_comp} competitor(s), {n_tax} taxonomy row(s)")
         finally:
-            sink._tmp.cleanup()
+            sink.close()
 
         if not args.skip_enrich:
             _run_enrich(
