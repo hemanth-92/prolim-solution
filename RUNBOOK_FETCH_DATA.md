@@ -21,8 +21,7 @@ configs/clients/<client>.yaml
 Requires Python 3.10 or newer (the venv uses 3.11 through `uv`).
 
 ```powershell
-uv venv .venv --python 3.11
-uv pip install --python .venv\Scripts\python.exe -e ".[snowflake,trends,browser,dev]"
+uv sync --python 3.11 --extra snowflake --extra trends --extra browser --extra dev   # versions from uv.lock
 .venv\Scripts\python.exe -m playwright install chromium     # for JS-only pages (Tata Play packs, Sun Direct)
 .venv\Scripts\Activate.ps1                                   # after this, `ci-scraper` is on PATH
 ```
@@ -32,9 +31,9 @@ uv pip install --python .venv\Scripts\python.exe -e ".[snowflake,trends,browser,
 | `snowflake` | `sf-*` commands and `pipeline` |
 | `trends` | `google_trends` source (share of search) |
 | `browser` | pages that only render with JavaScript (`render: auto` / `browser`) |
-| `dev` | `pytest` |
+| `dev` | `pytest`, `ruff` |
 
-> **OneDrive note:** the project lives in a synced OneDrive folder. If `uv pip install` fails with *Access is denied* on a `.dist-info` folder, pause OneDrive syncing and retry. Or install just the missing package, e.g. `uv pip install --python .venv\Scripts\python.exe "playwright>=1.44"`.
+> **OneDrive note:** the project lives in a synced OneDrive folder. If `uv sync` fails with *Access is denied* on a `.dist-info` folder, pause OneDrive syncing and retry.
 
 Check that the setup works:
 

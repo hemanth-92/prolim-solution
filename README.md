@@ -19,8 +19,7 @@ never loses a run; the next load catches up.
 ## Quick start
 
 ```powershell
-uv venv .venv --python 3.11
-uv pip install --python .venv\Scripts\python.exe -e ".[snowflake,trends,browser,dev]"
+uv sync --python 3.11 --extra snowflake --extra trends --extra browser --extra dev
 .venv\Scripts\Activate.ps1
 
 ci-scraper validate --all                          # check the client configs
@@ -67,6 +66,10 @@ python -m ruff check src tests apps
 ```
 
 CI runs both on Linux (Python 3.10 and 3.12) and Windows for every pull request.
+
+Dependency versions are pinned in `uv.lock`; `uv sync` installs exactly those. After changing
+dependencies in `pyproject.toml`, run `uv lock` and commit `uv.lock` with it (CI fails otherwise).
+`uv sync` also removes packages the lock does not list, so name every extra you use (or `--all-extras`).
 
 ## Ground rules for collecting
 

@@ -25,8 +25,14 @@ snowflake = ["snowflake-connector-python>=3.10"]
 browser = ["playwright>=1.44"]
 trends = ["pytrends>=4.9"]
 dev = ["pytest>=8", "ruff>=0.8"]
-# Local dashboard dev; pinned to match Streamlit in Snowflake.
-dashboard = ["streamlit==1.52.2", "altair==6.3.0", "pandas<3", "snowflake-connector-python>=3.10"]
+# Local dashboard dev; pinned to match Streamlit in Snowflake, whose runtime is Python 3.11
+# (altair 6.3 needs 3.11+). The scraper itself still supports 3.10.
+dashboard = [
+    "streamlit==1.52.2; python_version >= '3.11'",
+    "altair==6.3.0; python_version >= '3.11'",
+    "pandas<3",
+    "snowflake-connector-python>=3.10",
+]
 all = [
     "snowflake-connector-python>=3.10",
     "playwright>=1.44",
