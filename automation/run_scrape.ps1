@@ -1,17 +1,16 @@
 <#
-Runs the scraper for every client config (or one client), then loads the output into
-Snowflake, appending everything to a dated log.
+Runs `ci-scraper pipeline` for every client config (or one client), appending everything
+to a dated log: scrape, load into Snowflake, score new rows with Cortex AI, run the
+data-quality checks. The steps themselves live in the pipeline command, not here.
 
   .\automation\run_scrape.ps1 -Frequency daily
   .\automation\run_scrape.ps1 -Frequency weekly -Client dishtv
-  .\automation\run_scrape.ps1 -LocalOnly            # skip the Snowflake load
+  .\automation\run_scrape.ps1 -LocalOnly            # scrape only (`ci-scraper run`)
+  .\automation\run_scrape.ps1 -NoEnrich             # no Cortex AI scoring (--skip-enrich)
 
-Scraping always writes local JSON lines first; the Snowflake load (sf-load) runs after
-and skips runs already loaded, so a Snowflake outage never blocks scraping and the
-next run catches up.
-
-After a successful load, new rows are scored with Cortex AI (sf-enrich; skip with
--NoEnrich), then data-quality checks run (sf-check); warnings are logged only.
+Scraping always writes local JSON lines first; the load runs after and skips what is
+already in Snowflake, so a Snowflake outage never blocks scraping and the next run
+catches up. Check warnings are logged only.
 
 One run at a time: if another run is still going (e.g. the daily task when the weekly one
 starts), this one waits for it, up to -LockWaitMinutes, so the two never write the same
@@ -84,26 +83,12 @@ while (-not $lock) {
 }
 
 try {
-$exitCode = Invoke-CiScraper "run $target --frequency $Frequency"
-
-if (-not $LocalOnly -and $exitCode -ne 2) {
-    Add-Content -Path $log -Encoding utf8 -Value "----- loading into Snowflake -----"
-    $loadExit = Invoke-CiScraper "sf-load $target"
-    if ($loadExit -ne 0) { $exitCode = [Math]::Max($exitCode, 1) }
-
-    if ($loadExit -eq 0 -and -not $NoEnrich) {
-        Add-Content -Path $log -Encoding utf8 -Value "----- AI enrichment (Cortex) -----"
-        $enrichExit = Invoke-CiScraper "sf-enrich"
-        if ($enrichExit -ne 0) { $exitCode = [Math]::Max($exitCode, 1) }
+    if ($LocalOnly) {
+        $exitCode = Invoke-CiScraper "run $target --frequency $Frequency"
+    } else {
+        $options = if ($NoEnrich) { " --skip-enrich" } else { "" }
+        $exitCode = Invoke-CiScraper "pipeline $target --frequency $Frequency$options"
     }
-
-    if ($loadExit -eq 0) {
-        Add-Content -Path $log -Encoding utf8 -Value "----- data-quality checks -----"
-        $checkExit = Invoke-CiScraper "sf-check"
-        if ($checkExit -ne 0) { $exitCode = [Math]::Max($exitCode, 1) }
-    }
-}
-
 } finally {
     $lock.Dispose()
 }
