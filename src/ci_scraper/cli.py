@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 from ci_scraper import registry
@@ -58,15 +59,21 @@ def _print_summary(cfg, summary) -> None:
           f"{len(summary.warned)} warning(s)")
 
 
+def _run_client_locked(args, cfg, sinks, state, source_ids=None):
+    """run_client, holding the client's state lock unless nothing will be written."""
+    with nullcontext() if args.dry_run else state.lock(cfg.client.id):
+        return run_client(
+            cfg, sinks, state,
+            frequency=args.frequency, source_ids=source_ids,
+            limit=args.limit, dry_run=args.dry_run,
+        )
+
+
 def _run_configs(args, sinks, state) -> int:
     exit_code = 0
     for path in _config_paths(args):
         cfg = load_config(path)
-        summary = run_client(
-            cfg, sinks, state,
-            frequency=args.frequency, source_ids=args.source or None,
-            limit=args.limit, dry_run=args.dry_run,
-        )
+        summary = _run_client_locked(args, cfg, sinks, state, source_ids=args.source or None)
         _print_summary(cfg, summary)
         if summary.failed:
             exit_code = 1
@@ -286,12 +293,7 @@ def cmd_pipeline(args) -> int:
     state = LocalStateStore(args.state_dir)
     worst = 0
     for cfg in configs:
-        summary = run_client(
-            cfg, sinks, state,
-            frequency=args.frequency,
-            limit=args.limit,
-            dry_run=args.dry_run,
-        )
+        summary = _run_client_locked(args, cfg, sinks, state)
         _print_summary(cfg, summary)
         if summary.failed:
             worst = 1

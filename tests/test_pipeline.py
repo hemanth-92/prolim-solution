@@ -259,3 +259,17 @@ def test_source_timeout_overrides_default():
                      {"id": "fast", "type": "rss_feed", "params": {"url": "https://y"}}])
     assert default_http(c, source(c, "slow")).timeout == 90
     assert default_http(c, source(c, "fast")).timeout == c.defaults.timeout_seconds
+
+
+def test_state_lock_lets_one_run_of_a_client_in_at_a_time(tmp_path):
+    from ci_scraper.errors import ScraperError
+
+    first, second = LocalStateStore(tmp_path), LocalStateStore(tmp_path)   # e.g. two processes
+    with first.lock("acme"):
+        with pytest.raises(ScraperError, match="Another run of 'acme'"):
+            with second.lock("acme", wait_seconds=0):
+                pass
+        with second.lock("other", wait_seconds=0):   # other clients are not held up
+            pass
+    with second.lock("acme", wait_seconds=0):          # free again once the first run is done
+        pass

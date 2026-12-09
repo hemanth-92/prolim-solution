@@ -1,6 +1,7 @@
 """Offline tests for what keeps collected data fresh, relevant and complete, for any client."""
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -48,6 +49,39 @@ def test_robots_wildcards_are_honoured(monkeypatch):
     http = HttpClient("ci-scraper/0.1", rate_limit_seconds=0)
     assert not http.allowed("https://x.example/in/rss/reviews")
     assert http.allowed("https://x.example/lookup?id=1")
+
+
+@pytest.mark.parametrize("answer, allowed", [
+    (200, True),          # rules that allow the page
+    (404, True),          # no robots.txt: everything is allowed
+    (401, False),         # the site refuses automated access
+    (500, False),         # RFC 9309: a server error means complete disallow
+    (503, False),
+    (requests.ConnectionError("down"), False),   # unreachable: complete disallow too
+    (requests.exceptions.RetryError("5xx after retries"), False),
+])
+def test_robots_txt_status_decides_access(monkeypatch, answer, allowed):
+    monkeypatch.setattr(HttpClient, "_robots_cache", {})
+    http = HttpClient("ci-scraper/0.1", rate_limit_seconds=0)
+
+    def get(url, **_):
+        assert url == "https://site.example/robots.txt"
+        if isinstance(answer, Exception):
+            raise answer
+        return SimpleNamespace(status_code=answer, text="User-agent: *\nAllow: /\n")
+
+    monkeypatch.setattr(http.session, "get", get)
+    assert http.allowed("https://site.example/page") is allowed
+
+
+def test_unreadable_robots_txt_skips_the_site_without_blocking_it(monkeypatch):
+    monkeypatch.setattr(HttpClient, "_robots_cache", {"https://flaky.example": "HTTP 503"})
+    http = HttpClient("ci-scraper/0.1", rate_limit_seconds=0)
+    with pytest.raises(RobotsDisallowed, match=r"could not be read \(HTTP 503\)") as e:
+        http.before_request("https://flaky.example/pricing")
+    assert not isinstance(e.value, SiteRefused)
+    assert news.fetch_article(http, "https://flaky.example/story").text is None
+    assert "flaky.example" not in news.blocked_hosts()     # asked again next run, not for 30 days
 
 
 # ---- news ------------------------------------------------------------------------------

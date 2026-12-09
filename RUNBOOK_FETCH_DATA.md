@@ -128,7 +128,7 @@ The per-source summary at the end is the thing to read:
 |---|---|---|
 | `ok` | fetched; 0 records just means nothing new since the last run | none |
 | `warn` | fetched, but the data looks incomplete (empty, far below usual volume, page needs a browser, hit `review_max`) | read the note |
-| `skipped` | robots.txt disallows the address | find another source; do not override |
+| `skipped` | robots.txt disallows the address, or the site's robots.txt could not be read this run (server error or unreachable; retried next run) | find another source; do not override |
 | `failed` | error; other sources still ran. Records collected before the error are kept, and the source retries from its old watermark next run | see section 7 |
 
 ### 3.2 Real fetch, local files only

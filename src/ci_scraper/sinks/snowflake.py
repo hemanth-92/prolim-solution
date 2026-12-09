@@ -7,6 +7,7 @@ Expects RAW objects from sql/01_raw.sql in the connection's current database.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import tempfile
@@ -110,32 +111,61 @@ class SnowflakeSink:
         self.conn.close()
 
 
-    def loaded_run_ids(self, client_id: str) -> set[str]:
+    def loaded_sources(self, client_id: str) -> dict[str, set[str]]:
+        """{run_id: the source ids of that run already in RAW.RECORDS}."""
         cur = self.conn.cursor()
         try:
-            cur.execute("SELECT DISTINCT RUN_ID FROM RAW.RECORDS WHERE CLIENT_ID = %s", (client_id,))
-            return {row[0] for row in cur.fetchall()}
+            cur.execute("SELECT DISTINCT RUN_ID, SOURCE_ID FROM RAW.RECORDS WHERE CLIENT_ID = %s",
+                        (client_id,))
+            loaded: dict[str, set[str]] = {}
+            for run_id, source_id in cur.fetchall():
+                loaded.setdefault(run_id, set()).add(source_id)
+            return loaded
         finally:
             cur.close()
+
+    def load_missing(self, path: Path, client_id: str, loaded: set[str]) -> int:
+        """Load only the lines of a run file whose source is not in RAW.RECORDS yet.
+
+        For a run loaded live by ``run --snowflake`` in which some sources' loads failed:
+        their records are only in the local file. The file holding the missing lines is
+        named after its content, so COPY's load history still makes a retry safe.
+        """
+        lines = [line for line in path.read_text(encoding="utf-8").splitlines()
+                 if line.strip() and json.loads(line).get("source_id") not in loaded]
+        if not lines:
+            return 0
+        body = "\n".join(lines) + "\n"
+        digest = hashlib.sha256(body.encode("utf-8")).hexdigest()[:12]
+        part = Path(self._tmp.name) / f"{path.stem}__missing_{digest}.jsonl"
+        part.write_text(body, encoding="utf-8")
+        try:
+            return self.load_file(part, client_id)
+        finally:
+            part.unlink(missing_ok=True)
 
 
 def backfill_client_dir(sink: SnowflakeSink, client_dir: Path) -> tuple[int, int, int]:
     """Load every finished run file under data/out/<client_id>/ plus its _runs.jsonl.
 
-    Runs that already have rows in RAW.RECORDS are skipped: they were loaded by an
-    earlier backfill or live by ``run --snowflake`` (which stages per-source files
-    under different names, so COPY's load history alone would not catch them).
+    Sources already in RAW.RECORDS for a run are not loaded again: they were loaded by an
+    earlier backfill or live by ``run --snowflake`` (which stages per-source files under
+    different names, so COPY's load history alone would not catch them). A run with some
+    of its sources loaded gets the others; a run with none is loaded file by file.
     Returns (files_loaded, rows_loaded, runs_logged). Safe to re-run.
     """
     client_id = client_dir.name
-    done = sink.loaded_run_ids(client_id)
-    files = sorted(
-        p for p in client_dir.glob("*.jsonl") if not p.name.startswith("_") and p.stem not in done
-    )
-    rows = 0
-    for path in files:
-        n = sink.load_file(path, client_id)
+    loaded = sink.loaded_sources(client_id)
+    files, rows = 0, 0
+    for path in sorted(p for p in client_dir.glob("*.jsonl") if not p.name.startswith("_")):
+        if path.stem in loaded:
+            n = sink.load_missing(path, client_id, loaded[path.stem])
+            if not n:
+                continue
+        else:
+            n = sink.load_file(path, client_id)
         log.info("%s: %d rows", path.name, n)
+        files += 1
         rows += n
     runs = 0
     runs_file = client_dir / "_runs.jsonl"
@@ -144,7 +174,7 @@ def backfill_client_dir(sink: SnowflakeSink, client_dir: Path) -> tuple[int, int
             if line.strip():
                 sink.log_run(json.loads(line))
                 runs += 1
-    return len(files), rows, runs
+    return files, rows, runs
 
 
 _MERGE_COMPETITOR = """

@@ -31,7 +31,7 @@ class FakeCursor:
 
     def fetchall(self):
         if self._last.startswith("SELECT DISTINCT RUN_ID"):
-            return [(r,) for r in self.conn.loaded_runs]
+            return list(self.conn.loaded_sources)
         n = len(self.conn.uploaded[-1]) if self.conn.uploaded else 0
         if self.conn.already_loaded:
             return [("Copy executed with 0 files processed.",)]
@@ -45,7 +45,7 @@ class FakeConn:
     def __init__(self, already_loaded=False):
         self.statements, self.uploaded = [], []
         self.already_loaded = already_loaded
-        self.loaded_runs = []
+        self.loaded_sources = []   # (run_id, source_id) pairs already in RAW.RECORDS
         self.closed = False
 
     def cursor(self):
@@ -108,11 +108,32 @@ def test_backfill_skips_runs_already_in_snowflake(tmp_path):
     (d / "r1.jsonl").write_text(_record(1).to_json() + "\n", encoding="utf-8")
     (d / "r2.jsonl").write_text(_record(2).to_json() + "\n", encoding="utf-8")
     conn = FakeConn()
-    conn.loaded_runs = ["r1"]  # e.g. loaded live by `run --snowflake`
+    conn.loaded_sources = [("r1", "news_x")]  # e.g. loaded live by `run --snowflake`
     files, rows, _ = backfill_client_dir(SnowflakeSink(conn), d)
     assert (files, rows) == (1, 1)
     puts = [s for s, _ in conn.statements if s.startswith("PUT")]
     assert len(puts) == 1 and "r2.jsonl" in puts[0]
+
+
+def test_backfill_loads_sources_missing_from_a_partly_loaded_run(tmp_path):
+    """`run --snowflake` loaded news_x, but news_y's load failed: its records are only local."""
+    d = tmp_path / "acme"
+    d.mkdir()
+    (d / "r1.jsonl").write_text(
+        "".join(r.to_json() + "\n" for r in (_record(1), _record(2, "news_y"), _record(3, "news_y"))),
+        encoding="utf-8")
+    conn = FakeConn()
+    conn.loaded_sources = [("r1", "news_x")]
+    assert backfill_client_dir(SnowflakeSink(conn), d)[:2] == (1, 2)
+    assert [r["record_key"] for r in conn.uploaded[0]] == ["k2", "k3"]
+    put = next(s for s, _ in conn.statements if s.startswith("PUT"))
+    assert "r1__missing_" in put
+
+    # Once news_y is in Snowflake too, the run has nothing left to load.
+    conn2 = FakeConn()
+    conn2.loaded_sources = [("r1", "news_x"), ("r1", "news_y")]
+    assert backfill_client_dir(SnowflakeSink(conn2), d)[:2] == (0, 0)
+    assert not any(s.startswith("PUT") for s, _ in conn2.statements)
 
 
 def test_connection_params_prefer_key_pair(monkeypatch, tmp_path):
