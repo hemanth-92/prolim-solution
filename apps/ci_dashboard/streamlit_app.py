@@ -683,8 +683,8 @@ with tab_pricing:
         st.info("No prices extracted yet. Add pricing pages as `web_page` sources and run `sf-enrich`.")
     else:
         p = prices.copy()
-        st.caption("Plans and prices read from competitors' own pricing pages by Cortex AI "
-                   "(claude-haiku-4-5), refreshed when a page changes. Network capacity fee and taxes "
+        st.caption("Plans and prices read from competitors' own pricing pages by Cortex AI, "
+                   "refreshed when a page changes. Network capacity fee and taxes "
                    "may be extra; see details.")
         k1, k2, k3 = st.columns(3)
         k1.metric("Plans tracked", f"{len(p):,}")

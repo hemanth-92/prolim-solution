@@ -90,6 +90,30 @@ def cmd_validate(args) -> int:
     return 0
 
 
+# Placeholders in sql/*.sql, as SnowSQL writes variables: &{NAME} -> (environment variable, default).
+# The AI models are named in one place; set the variable and re-run sf-setup to switch.
+SQL_VARIABLES = {
+    "MODEL_FAST": ("CI_MODEL_FAST", "claude-haiku-4-5"),      # per-row extraction and summaries
+    "MODEL_SMART": ("CI_MODEL_SMART", "claude-sonnet-4-5"),   # market brief and SWOT
+}
+_SQL_VARIABLE = re.compile(r"&\{([A-Za-z_]+)\}")
+
+
+def render_sql(text: str) -> str:
+    """Fill in the &{NAME} placeholders of a setup SQL file."""
+    def value(m: re.Match) -> str:
+        name = m.group(1)
+        if name not in SQL_VARIABLES:
+            raise ScraperError(f"Unknown SQL variable &{{{name}}}; known: {', '.join(SQL_VARIABLES)}")
+        env, default = SQL_VARIABLES[name]
+        v = os.environ.get(env, "").strip() or default
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", v):
+            raise ScraperError(f"{env}={v!r} is not a model name")
+        return v
+
+    return _SQL_VARIABLE.sub(value, text)
+
+
 def cmd_sf_setup(args) -> int:
     from ci_scraper.snowflake_conn import connect
 
@@ -105,7 +129,7 @@ def cmd_sf_setup(args) -> int:
         cur.execute("USE DATABASE IDENTIFIER(%s)", (database,))
         for f in files:
             print(f"{f.name}")
-            for c in conn.execute_string(f.read_text(encoding="utf-8")):
+            for c in conn.execute_string(render_sql(f.read_text(encoding="utf-8"))):
                 print(f"  {c.fetchone()[0]}")
         print(f"OK  {database}: {len(files)} file(s) applied")
     return 0
