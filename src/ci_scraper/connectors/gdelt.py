@@ -8,7 +8,7 @@ from typing import Iterator
 from ci_scraper.connectors.base import Connector
 from ci_scraper.errors import ScraperError
 from ci_scraper.models import Record
-from ci_scraper.news import Article, NewsFilter, earliest, fetch_article
+from ci_scraper.news import Article, NewsFilter, earliest, fetch_articles
 from ci_scraper.registry import register
 
 API = "https://api.gdeltproject.org/api/v2/doc/doc"
@@ -57,6 +57,7 @@ class GdeltNews(Connector):
         new_keys: list[str] = []
         wanted = NewsFilter(self.params)
         self.fetched = len(articles)
+        picked = []
         for a in articles:
             url = a.get("url")
             if not url or url in seen_set:
@@ -66,7 +67,11 @@ class GdeltNews(Connector):
                 continue
             seen_set.add(url)
             new_keys.append(url)
-            article = fetch_article(self.http, url) if self.params.get("full_text") else Article()
+            picked.append((a, url, published_at))
+
+        texts = fetch_articles(self.http, [url for _, url, _ in picked]) if self.params.get("full_text") else {}
+        for a, url, published_at in picked:
+            article = texts.get(url, Article())
             published_at = earliest(published_at, article.published_at)
             if not wanted.fresh(published_at):
                 continue

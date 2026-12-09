@@ -84,7 +84,54 @@ def test_unreadable_robots_txt_skips_the_site_without_blocking_it(monkeypatch):
     assert "flaky.example" not in news.blocked_hosts()     # asked again next run, not for 30 days
 
 
+# ---- rate limit across threads ---------------------------------------------------------
+
+def test_throttle_spaces_requests_to_a_host_across_threads(monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setattr(HttpClient, "_host_last_request", {})
+    http = HttpClient("ci-scraper/0.1", rate_limit_seconds=0.1)
+    starts = []
+
+    def request():
+        http.throttle("one.example")
+        starts.append(time.monotonic())
+
+    threads = [threading.Thread(target=request) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    gaps = [b - a for a, b in zip(sorted(starts), sorted(starts)[1:])]
+    assert len(gaps) == 4 and min(gaps) >= 0.09     # one request per 0.1 s, never two at once
+
+
 # ---- news ------------------------------------------------------------------------------
+
+def test_articles_are_read_in_parallel(monkeypatch):
+    import threading
+    import time
+
+    lock, active, peak = threading.Lock(), [0], [0]
+
+    def get(url, **_):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        time.sleep(0.05)                       # a slow site
+        with lock:
+            active[0] -= 1
+        return Resp(f"<article><p>{LONG}</p></article>".encode())
+
+    http = FakeHttp(get)
+    urls = [f"https://site{i}.example/a" for i in range(6)]
+    found = news.fetch_articles(http, urls + [urls[0], None])
+    assert list(found) == urls                  # each link once, in order
+    assert all(a.text == LONG.strip() for a in found.values())
+    assert peak[0] > 1
+
+
 
 def _feed(*items):
     body = "".join(
