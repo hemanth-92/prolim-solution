@@ -1,4 +1,5 @@
-"""Command line: ci-scraper init-client | pipeline | run | validate | sf-setup | sf-load | sf-enrich | sf-check | sf-deploy-app | connectors | clients."""
+"""Command line: ci-scraper init-client | pipeline | run | validate | sf-setup | sf-load |
+sf-enrich | sf-check | sf-deploy-app | connectors | clients."""
 
 from __future__ import annotations
 
@@ -225,7 +226,7 @@ def cmd_sf_deploy_app(args) -> int:
             (args.title,),
         )
         cur.execute(f"DESCRIBE STREAMLIT APP.{name}")
-        info = dict(zip([d[0].lower() for d in cur.description], cur.fetchone()))
+        info = dict(zip([d[0].lower() for d in cur.description], cur.fetchone(), strict=True))
         print(f"  runtime: {info.get('runtime_name') or 'warehouse'}")
         db = cur.execute("SELECT CURRENT_DATABASE()").fetchone()[0]
         org, acct = cur.execute("SELECT CURRENT_ORGANIZATION_NAME(), CURRENT_ACCOUNT_NAME()").fetchone()

@@ -24,7 +24,7 @@ dependencies = [
 snowflake = ["snowflake-connector-python>=3.10"]
 browser = ["playwright>=1.44"]
 trends = ["pytrends>=4.9"]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff>=0.8"]
 # Local dashboard dev; pinned to match Streamlit in Snowflake.
 dashboard = ["streamlit==1.52.2", "altair==6.3.0", "pandas<3", "snowflake-connector-python>=3.10"]
 all = [
@@ -39,6 +39,17 @@ ci-scraper = "ci_scraper.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# UI copy and SQL strings; wrapping them would not make them easier to read.
+"apps/ci_dashboard/streamlit_app.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

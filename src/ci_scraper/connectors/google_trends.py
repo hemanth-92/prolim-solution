@@ -106,7 +106,7 @@ class GoogleTrends(Connector):
         timeframe = self.params.get("timeframe", "today 3-m")
         for day, row in combined.iterrows():
             date = pd.Timestamp(day).date().isoformat()
-            for cid, term in zip(ids, terms):
+            for cid, term in zip(ids, terms, strict=True):
                 value = row.get(term)
                 if value is None or pd.isna(value):
                     continue

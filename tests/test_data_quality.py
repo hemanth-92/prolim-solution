@@ -103,7 +103,7 @@ def test_throttle_spaces_requests_to_a_host_across_threads(monkeypatch):
         t.start()
     for t in threads:
         t.join()
-    gaps = [b - a for a, b in zip(sorted(starts), sorted(starts)[1:])]
+    gaps = [b - a for a, b in zip(sorted(starts), sorted(starts)[1:], strict=False)]
     assert len(gaps) == 4 and min(gaps) >= 0.09     # one request per 0.1 s, never two at once
 
 
@@ -189,8 +189,10 @@ def test_sites_that_refuse_us_are_skipped_for_later_runs():
 
 
 def test_a_site_that_hides_robots_txt_is_refusing_us(monkeypatch):
-    monkeypatch.setattr(HttpClient, "_robots_cache", {"https://walled.example": False,
-                                                      "https://rules.example": Protego.parse("User-agent: *\nDisallow: /\n")})
+    monkeypatch.setattr(HttpClient, "_robots_cache", {
+        "https://walled.example": False,
+        "https://rules.example": Protego.parse("User-agent: *\nDisallow: /\n"),
+    })
     http = HttpClient("ci-scraper/0.1", rate_limit_seconds=0)
     with pytest.raises(SiteRefused, match="refuses automated access"):
         http.before_request("https://walled.example/story")

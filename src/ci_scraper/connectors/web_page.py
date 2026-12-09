@@ -8,7 +8,7 @@ from typing import Iterator
 from bs4 import BeautifulSoup
 
 from ci_scraper.browser import fetch_browser_html as _fetch_browser_html
-from ci_scraper.config import ClientConfig, SourceConfig
+from ci_scraper.config import SourceConfig
 from ci_scraper.connectors.base import Connector
 from ci_scraper.content import (MIN_TEXT, is_block_page, is_challenge, main_text, squash, structured_prices,
                                 visible_text)

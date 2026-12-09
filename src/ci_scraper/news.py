@@ -42,8 +42,9 @@ _articles: dict[str, Article] = {}
 _bad_hosts: set[str] = set()
 # False once Playwright turned out to be missing, so it is not tried for every article.
 _browser_ready = True
-# Sites that refused us (401/403 on the article or on robots.txt, or a bot check), and the day they did. Kept between runs by the runner,
-# so a site that blocks scrapers is not asked again every day.
+# Sites that refused us (401/403 on the article or on robots.txt, or a bot check), and the day
+# they did. Kept between runs by the runner, so a site that blocks scrapers is not asked again
+# every day.
 _blocked: dict[str, str] = {}
 # Articles are read by several threads (fetch_articles); this guards the state above.
 _lock = threading.Lock()
@@ -214,4 +215,4 @@ def fetch_articles(http, urls: Iterable[str | None]) -> dict[str, Article]:
         return {u: fetch_article(http, u) for u in todo}
     with ThreadPoolExecutor(max_workers=min(ARTICLE_WORKERS, len(todo)),
                             thread_name_prefix="article") as pool:
-        return dict(zip(todo, pool.map(lambda u: fetch_article(http, u), todo)))
+        return dict(zip(todo, pool.map(lambda u: fetch_article(http, u), todo), strict=True))

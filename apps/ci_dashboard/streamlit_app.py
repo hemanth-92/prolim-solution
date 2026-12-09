@@ -210,7 +210,7 @@ store_label = f4.selectbox("Store", ["All stores", "Google Play", "App Store"])
 STORE = {"Google Play": "google_play", "App Store": "app_store"}.get(store_label)
 picked_ids = {cid for cid, n in NAMES.items() if n in picked} | {"market"}
 
-for name, df in data.items():
+for df in data.values():
     if "competitor" in df:
         df["competitor_name"] = df["competitor"].map(name_of)
 
