@@ -19,7 +19,9 @@ log = logging.getLogger(__name__)
 class HttpClient:
     # Shared across instances so two sources hitting the same host stay throttled.
     _host_last_request: dict[str, float] = {}
-    _robots_cache: dict[str, Protego | bool] = {}   # rules, or allow/disallow everything
+    # Per site: its rules; True = no robots.txt, all allowed; False = it refuses us (401/403);
+    # a str = why robots.txt could not be read (5xx, network error), so nothing is fetched.
+    _robots_cache: dict[str, Protego | bool | str] = {}
 
     def __init__(
         self,
@@ -57,20 +59,32 @@ class HttpClient:
         # Protego, not urllib.robotparser: the latter ignores "*" wildcards before Python 3.15.
         rules = self._robots_cache.get(base)
         if rules is None:
-            try:
-                self._throttle(parts.netloc)
-                resp = self.session.get(f"{base}/robots.txt", timeout=self.timeout)
-                if resp.status_code in (401, 403):
-                    rules = False
-                elif resp.status_code >= 400:
-                    rules = True
-                else:
-                    rules = Protego.parse(resp.text)
-            except requests.RequestException as e:
-                log.warning("Could not read %s/robots.txt (%s); assuming allowed", base, e)
-                rules = True
+            rules = self._read_robots(base, parts.netloc)
             self._robots_cache[base] = rules
+        if isinstance(rules, str):
+            return False
         return rules if isinstance(rules, bool) else rules.can_fetch(url, self.user_agent)
+
+    def _read_robots(self, base: str, host: str) -> Protego | bool | str:
+        """RFC 9309: a missing robots.txt (4xx) allows everything; one the server fails to
+        serve (5xx) or that cannot be reached disallows everything until it can be read,
+        which here means for the rest of this run. 401/403 is taken as the site refusing us."""
+        try:
+            self._throttle(host)
+            resp = self.session.get(f"{base}/robots.txt", timeout=self.timeout)
+        except requests.RequestException as e:
+            # Includes 5xx answers still failing after the retries (urllib3 RetryError).
+            reason = type(e).__name__
+        else:
+            if resp.status_code in (401, 403):
+                return False
+            if resp.status_code < 400:
+                return Protego.parse(resp.text)
+            if resp.status_code < 500:
+                return True
+            reason = f"HTTP {resp.status_code}"
+        log.warning("Could not read %s/robots.txt (%s); not fetching from %s this run", base, reason, host)
+        return reason
 
     # -- throttling -----------------------------------------------------------
     def _throttle(self, host: str) -> None:
@@ -89,8 +103,12 @@ class HttpClient:
         """robots check + throttle; call this before any non-requests fetch (e.g. a browser)."""
         if self.respect_robots and not self.allowed(url):
             parts = urlsplit(url)
-            if self._robots_cache.get(f"{parts.scheme}://{parts.netloc}") is False:
+            rules = self._robots_cache.get(f"{parts.scheme}://{parts.netloc}")
+            if rules is False:
                 raise SiteRefused(f"{parts.netloc} refuses automated access (robots.txt answered 401/403)")
+            if isinstance(rules, str):
+                raise RobotsDisallowed(f"{parts.netloc}/robots.txt could not be read ({rules}); "
+                                       "nothing is fetched from the site until it can be")
             raise RobotsDisallowed(f"robots.txt disallows {url}")
         self._throttle(urlsplit(url).netloc)
 
