@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import time
+import calendar
 from datetime import datetime, timezone
 from typing import Any, Iterator
 from urllib.parse import parse_qs, quote_plus, urlsplit
@@ -27,7 +27,7 @@ def _plain(html: str | None) -> str:
 def _iso(struct: Any) -> str | None:
     if not struct:
         return None
-    return datetime.fromtimestamp(time.mktime(struct[:8] + (0,)) - time.timezone, timezone.utc).isoformat()
+    return datetime.fromtimestamp(calendar.timegm(struct), timezone.utc).isoformat()
 
 
 @register("rss_feed")

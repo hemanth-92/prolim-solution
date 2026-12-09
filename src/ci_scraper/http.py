@@ -112,6 +112,10 @@ class HttpClient:
             raise RobotsDisallowed(f"robots.txt disallows {url}")
         self._throttle(urlsplit(url).netloc)
 
+    def close(self) -> None:
+        self.session.close()
+        self._once.close()
+
     def get(self, url: str, *, retry: bool = True, **kwargs) -> requests.Response:
         self.before_request(url)
         resp = (self.session if retry else self._once).get(url, timeout=kwargs.pop("timeout", self.timeout), **kwargs)

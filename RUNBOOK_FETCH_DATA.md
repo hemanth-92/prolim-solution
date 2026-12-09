@@ -119,7 +119,7 @@ The per-source summary at the end is the thing to read:
 ```
   ok      play_reviews_tata_play              2170 records    30.2s
   warn    news_sun_direct_sun_direct_go          0 records     4.2s  source returned nothing
-  skipped ios_reviews_tata_play                  0 records     0.0s  robots.txt disallows ...
+  skipped web_rival_offers                       0 records     0.0s  robots.txt disallows ...
   failed  web_trai_performance_reports           0 records   109.1s  ConnectionError: ... Read timed out.
   total: 29197 records, 1 failed source(s), 9 warning(s)
 ```
@@ -252,7 +252,7 @@ List them with their parameters: `ci-scraper connectors`.
 
 ### 6.1 Known limitations (dry run of 2026-12-07)
 
-- **App Store reviews are skipped.** Apple's robots.txt disallows the reviews feed, so iOS listing stats still arrive but iOS reviews do not. Google Play is the customer-voice source.
+- **No App Store reviews.** Apple's robots.txt disallows the reviews feed, so `auto_sources` no longer generates `ios_reviews_*` sources (`app_store_reviews: true` brings them back; with `respect_robots` on they are skipped). iOS listing stats still arrive. Google Play is the customer-voice source.
 - **JS-only pages** (Tata Play packs, Sun Direct home) need Playwright and Chromium (1.1). Without them the source shows `warn ... this page needs a browser`.
   News articles built with JavaScript (e.g. ptinews.com) also use it; without it they keep their title and summary but get no `article_text`. A bot check (Cloudflare, Sucuri) is never opened in the browser.
 - **Some news keywords return nothing** ("Sun Direct DTH", "Sun Direct GO", "Prasar Bharati DTH"). Rephrase or remove them in the YAML.

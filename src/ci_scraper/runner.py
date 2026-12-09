@@ -161,10 +161,10 @@ def run_client(
         result = SourceResult(source.id, source.type, source.competitor, "ok")
         records: list = []
         fetching = True
+        http = None
         try:
-            connector = get_connector(source.type)(
-                source, cfg, http_factory(cfg, source), state_store.get(client_id, source.id)
-            )
+            http = http_factory(cfg, source)
+            connector = get_connector(source.type)(source, cfg, http, state_store.get(client_id, source.id))
             for r in islice(connector.fetch(), limit):
                 records.append(r.finalize(run_id))
             fetching = False
@@ -190,6 +190,9 @@ def run_client(
             log.error("[%s] source %s failed: %s", client_id, source.id, result.error)
             if fetching and records and not dry_run:
                 result.records = _keep_partial(sinks, records, client_id, source.id)
+        finally:
+            if hasattr(http, "close"):
+                http.close()
         result.seconds = round(time.monotonic() - t0, 2)
         log.info("[%s] %-32s %-6s %5d records  %.1fs",
                  client_id, source.id, result.status, result.records, result.seconds)

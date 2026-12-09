@@ -296,6 +296,17 @@ def test_empty_js_page_is_retried_in_a_browser(monkeypatch):
     assert "only 0 characters" in conn.warnings[0]
 
 
+def test_browser_gets_the_sources_own_timeout(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(web_page, "_fetch_browser_html",
+                        lambda url, **kw: seen.update(kw) or f"<p>{LONG}</p>")
+    conn = _web("", render="browser")
+    conn.http.timeout = 90.0       # a slow site's timeout_seconds, as default_http applies it
+    conn.http.before_request = lambda url: None
+    list(conn.fetch())
+    assert seen["timeout_ms"] == 90000
+
+
 def test_bot_checks_are_never_opened_in_a_browser(monkeypatch):
     monkeypatch.setattr(web_page, "_fetch_browser_html", lambda *a, **k: pytest.fail("must not pass a bot check"))
     cloudflare = ('<title>Just a moment...</title><script>window._cf_chl_opt={}</script>'

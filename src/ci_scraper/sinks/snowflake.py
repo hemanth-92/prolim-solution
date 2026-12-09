@@ -59,8 +59,10 @@ def _file_uri(path: Path) -> str:
 
 
 class SnowflakeSink:
-    def __init__(self, conn):
+    def __init__(self, conn, *, owns_conn: bool = True):
+        """owns_conn=False: the caller keeps using ``conn`` after the sink, and closes it."""
         self.conn = conn
+        self.owns_conn = owns_conn
         self._tmp = tempfile.TemporaryDirectory(prefix="ci_scraper_sf_")
 
     # -- low-level: load one local JSON-lines file -----------------------------------
@@ -108,8 +110,16 @@ class SnowflakeSink:
 
     def close(self) -> None:
         self._tmp.cleanup()
-        self.conn.close()
+        if self.owns_conn:
+            self.conn.close()
 
+    def logged_runs(self, client_id: str) -> set[str]:
+        cur = self.conn.cursor()
+        try:
+            cur.execute("SELECT RUN_ID FROM RAW.RUNS WHERE CLIENT_ID = %s", (client_id,))
+            return {row[0] for row in cur.fetchall()}
+        finally:
+            cur.close()
 
     def loaded_sources(self, client_id: str) -> dict[str, set[str]]:
         """{run_id: the source ids of that run already in RAW.RECORDS}."""
@@ -152,7 +162,8 @@ def backfill_client_dir(sink: SnowflakeSink, client_dir: Path) -> tuple[int, int
     earlier backfill or live by ``run --snowflake`` (which stages per-source files under
     different names, so COPY's load history alone would not catch them). A run with some
     of its sources loaded gets the others; a run with none is loaded file by file.
-    Returns (files_loaded, rows_loaded, runs_logged). Safe to re-run.
+    Returns (files_loaded, rows_loaded, runs_logged); runs already in RAW.RUNS are not
+    sent again. Safe to re-run.
     """
     client_id = client_dir.name
     loaded = sink.loaded_sources(client_id)
@@ -170,17 +181,23 @@ def backfill_client_dir(sink: SnowflakeSink, client_dir: Path) -> tuple[int, int
     runs = 0
     runs_file = client_dir / "_runs.jsonl"
     if runs_file.exists():
+        logged = sink.logged_runs(client_id)
         for line in runs_file.read_text(encoding="utf-8").splitlines():
             if line.strip():
-                sink.log_run(json.loads(line))
+                summary = json.loads(line)
+                if summary.get("run_id") in logged:
+                    continue
+                sink.log_run(summary)
                 runs += 1
     return files, rows, runs
 
 
-_MERGE_COMPETITOR = """
+_MERGE_COMPETITORS = """
 MERGE INTO RAW.COMPETITORS t
-USING (SELECT %s AS CLIENT_ID, %s AS COMPETITOR_ID, %s AS NAME, %s AS COMPETITOR_GROUP,
-              %s AS IS_CLIENT, %s AS WEBSITE, %s AS SORT_ORDER) s
+USING (SELECT column1::STRING AS CLIENT_ID, column2::STRING AS COMPETITOR_ID, column3::STRING AS NAME,
+              column4::STRING AS COMPETITOR_GROUP, column5::BOOLEAN AS IS_CLIENT,
+              column6::STRING AS WEBSITE, column7::NUMBER AS SORT_ORDER
+       FROM VALUES {rows}) s
 ON t.CLIENT_ID = s.CLIENT_ID AND t.COMPETITOR_ID = s.COMPETITOR_ID
 WHEN MATCHED THEN UPDATE SET NAME = s.NAME, COMPETITOR_GROUP = s.COMPETITOR_GROUP,
     IS_CLIENT = s.IS_CLIENT, WEBSITE = s.WEBSITE, SORT_ORDER = s.SORT_ORDER,
@@ -203,10 +220,10 @@ def sync_competitors(conn, cfg) -> int:
         if b.id not in known:
             rows.append((cfg.client.id, b.id, b.name, "client", True, None, len(rows) + 1))
     rows.append((cfg.client.id, MARKET, "Market (industry)", "market", False, None, len(rows) + 1))
+    values = ", ".join(["(%s, %s, %s, %s, %s, %s, %s)"] * len(rows))
     cur = conn.cursor()
     try:
-        for row in rows:
-            cur.execute(_MERGE_COMPETITOR, row)
+        cur.execute(_MERGE_COMPETITORS.format(rows=values), [v for row in rows for v in row])
     finally:
         cur.close()
     return len(rows)

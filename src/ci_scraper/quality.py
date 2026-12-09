@@ -71,14 +71,16 @@ def run_checks(conn, checks: list[Check], sample_rows: int = 1) -> list[CheckRes
     for check in checks:
         cur = conn.cursor()
         try:
-            cur.execute(f"SELECT * FROM (\n{check.sql}\n)")
+            # The count over all violating rows, with the first of them as a sample.
+            cur.execute(f"SELECT COUNT(*) OVER () AS CI_VIOLATIONS, v.* FROM (\n{check.sql}\n) v LIMIT 1")
             rows = cur.fetchall()
             if not rows:
                 results.append(CheckResult(check, "PASS"))
             else:
                 status = "FAIL" if check.severity == "error" else "WARN"
-                sample = tuple(str(v)[:80] for v in rows[0]) if sample_rows else None
-                results.append(CheckResult(check, status, len(rows), sample))
+                count, *first = rows[0]
+                sample = tuple(str(v)[:80] for v in first) if sample_rows else None
+                results.append(CheckResult(check, status, int(count), sample))
         except Exception as e:  # noqa: BLE001 - a broken check must not hide the others
             results.append(CheckResult(check, "ERROR", error=str(e).splitlines()[0][:200]))
         finally:

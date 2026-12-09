@@ -154,7 +154,7 @@ def load(name: str, client: str) -> pd.DataFrame:
 
 @st.cache_data(ttl=600, show_spinner=False)
 def clients() -> list[str]:
-    return query("SELECT DISTINCT client_id FROM RAW.RECORDS ORDER BY 1")["client_id"].tolist()
+    return query("SELECT DISTINCT client_id FROM RAW.COMPETITORS ORDER BY 1")["client_id"].tolist()
 
 
 def theme_mode() -> str:

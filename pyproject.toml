@@ -43,3 +43,5 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+# content.py ignores it too; pytest resets warning filters for each test.
+filterwarnings = ["ignore::bs4.XMLParsedAsHTMLWarning"]

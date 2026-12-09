@@ -211,6 +211,8 @@ def cmd_sf_deploy_app(args) -> int:
         warehouse = args.warehouse or cur.execute("SELECT CURRENT_WAREHOUSE()").fetchone()[0]
         if not warehouse:
             raise ScraperError("No warehouse: set SNOWFLAKE_WAREHOUSE or pass --warehouse")
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", warehouse):
+            raise ScraperError(f"Invalid warehouse name {warehouse!r}")
         for f in APP_FILES:
             uri = "file://" + (src / f).resolve().as_posix()
             cur.execute(f"PUT '{uri}' {stage_dir} AUTO_COMPRESS=FALSE OVERWRITE=TRUE")
@@ -326,7 +328,7 @@ def cmd_pipeline(args) -> int:
         return worst
 
     with connect() as conn:
-        sink = SnowflakeSink(conn)
+        sink = SnowflakeSink(conn, owns_conn=False)   # conn is used for enrich and checks next
         try:
             for cfg in configs:
                 client_dir = Path(args.out_dir) / cfg.client.id
@@ -337,7 +339,7 @@ def cmd_pipeline(args) -> int:
                 print(f"OK  {cfg.client.id}: {files} file(s), {rows} new row(s) -> RAW.RECORDS, "
                       f"{runs} run(s) -> RAW.RUNS, {n_comp} competitor(s), {n_tax} taxonomy row(s)")
         finally:
-            sink._tmp.cleanup()
+            sink.close()
 
         if not args.skip_enrich:
             _run_enrich(

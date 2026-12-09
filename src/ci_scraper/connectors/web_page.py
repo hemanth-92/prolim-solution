@@ -67,7 +67,7 @@ class WebPage(Connector):
         return Page(_fetch_browser_html(
             url,
             user_agent=self.client.defaults.user_agent,
-            timeout_ms=int(self.client.defaults.timeout_seconds * 1000),
+            timeout_ms=int(self.http.timeout * 1000),
             wait_until=str(self.params.get("wait_until", "networkidle")),
         ), self.params.get("selector"))
 

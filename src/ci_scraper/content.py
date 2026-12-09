@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import json
 import re
+import warnings
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
+
+# Pages are read as HTML on purpose, also when a server sends XHTML or an XML document.
+warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
 
 MIN_TEXT = 200            # shorter than this, a page has no real content
 MIN_ARTICLE = 300
