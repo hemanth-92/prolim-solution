@@ -27,7 +27,7 @@ defaults:
 auto_sources:
   news: true
   news_provider: bing_news
-  store_reviews: true      # Play and App Store reviews are both off: their robots.txt disallow them
+  store_reviews: true
   store_stats: true
   review_count: 200         # Play page size
   review_days: 183          # keep 6 months of store reviews; first run backfills the window

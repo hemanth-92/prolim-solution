@@ -88,17 +88,15 @@ def test_auto_sources_are_generated_from_keywords_and_apps():
     c = cfg(auto_sources={})
     assert {s.id for s in c.sources} == {
         "news_market_widgets_india", "news_acme_acme", "news_rival_rival", "news_rival_rival_plus",
-        "play_app_acme", "ios_app_acme",
+        "play_reviews_acme", "play_app_acme", "ios_app_acme",
     }
     assert source(c, "news_rival_rival_plus").competitor == "rival"
     validate_sources(c)
 
 
-def test_play_reviews_are_opt_in():
-    """Google Play's robots.txt disallows where reviews are read from, so only generated on request."""
-    assert "play_reviews_acme" in {s.id for s in cfg(auto_sources={"play_reviews": True}).sources}
-    assert "play_reviews_acme" not in {s.id for s in cfg(auto_sources={"play_reviews": True,
-                                                                           "store_reviews": False}).sources}
+def test_play_reviews_are_on_by_default():
+    assert "play_reviews_acme" in {s.id for s in cfg(auto_sources={}).sources}
+    assert "play_reviews_acme" not in {s.id for s in cfg(auto_sources={"store_reviews": False}).sources}
 
 
 def test_app_store_reviews_are_opt_in():

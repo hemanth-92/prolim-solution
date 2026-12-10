@@ -118,7 +118,7 @@ ci-scraper run --client dishtv --dry-run --source web_tata_play_packs --source t
 The per-source summary at the end is the thing to read:
 
 ```
-  ok      play_app_tata_play                     1 records     1.4s
+  ok      play_reviews_tata_play              2170 records    30.2s
   warn    news_sun_direct_sun_direct_go          0 records     4.2s  source returned nothing
   skipped web_rival_offers                       0 records     0.0s  robots.txt disallows ...
   failed  web_trai_performance_reports           0 records   109.1s  ConnectionError: ... Read timed out.
@@ -255,7 +255,7 @@ List them with their parameters: `ci-scraper connectors`.
 
 ### 6.1 Known limitations (dry run of 2026-12-07)
 
-- **No store reviews.** Apple's robots.txt disallows the App Store reviews feed, and Google Play's disallows `/_/`, where Play reviews are read from. So `auto_sources` generates neither `ios_reviews_*` nor `play_reviews_*` sources (`app_store_reviews: true` and `play_reviews: true` bring them back; with `respect_robots` on they are skipped). Listing stats (rating, ratings count, version) still arrive from both stores. Review-based measures (review sentiment, topics, the CX index) get no new data.
+- **No App Store reviews.** Apple's robots.txt disallows the reviews feed, so `auto_sources` no longer generates `ios_reviews_*` sources (`app_store_reviews: true` brings them back; with `respect_robots` on they are skipped). iOS listing stats still arrive. Google Play is the customer-voice source: its reviews are always collected, although Play's robots.txt disallows `/_`, where they are read from.
 - **JS-only pages** (Tata Play packs, Sun Direct home) need Playwright and Chromium (1.1). Without them the source shows `warn ... this page needs a browser`.
   News articles built with JavaScript (e.g. ptinews.com) also use it; without it they keep their title and summary but get no `article_text`. A bot check (Cloudflare, Sucuri) is never opened in the browser.
 - **Some news keywords return nothing** ("Sun Direct DTH", "Sun Direct GO", "Prasar Bharati DTH"). Rephrase or remove them in the YAML.
@@ -263,7 +263,7 @@ List them with their parameters: `ci-scraper connectors`.
 
 ### 6.2 First run of a source = backfill
 
-- Play reviews (when turned on) with `review_days: 183` walk back 6 months on their first run, or when their state predates the window setting. Airtel alone is about 23,000 reviews and takes about 5 minutes. Later runs fetch only new reviews.
+- Play reviews with `review_days: 183` walk back 6 months on their first run, or when their state predates the window setting. Airtel alone is about 23,000 reviews and takes about 5 minutes. Later runs fetch only new reviews.
 - `web_archive` collects up to 3 years of monthly copies on its first run.
 - `sitemap` records the site's current pages as a baseline (`is_new: false`). Only later additions are flagged `is_new: true`.
 

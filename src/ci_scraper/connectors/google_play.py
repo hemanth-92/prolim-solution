@@ -42,9 +42,9 @@ def _parse_watermark(value: str | None) -> datetime | None:
 
 
 class _PlayBase(Connector):
-    """google-play-scraper makes the requests itself; before each one, the address it is about to
-    call is checked against robots.txt and throttled like any other. Play's robots.txt allows
-    the listing page but disallows "/_", where the library reads reviews."""
+    """google-play-scraper makes the requests itself. The listing address is checked against
+    robots.txt before the library calls it. Reviews are always collected: Play's robots.txt
+    disallows "/_", where the library reads them, so they are only rate-limited, not checked."""
 
     required_params = ("app_id",)
 
@@ -61,11 +61,6 @@ class _PlayBase(Connector):
         """The address google-play-scraper reads a listing from."""
         lang, country = self._locale()
         return f"{self._url()}&hl={lang}&gl={country}"
-
-    def _reviews_url(self) -> str:
-        """The address google-play-scraper reads reviews from."""
-        lang, country = self._locale()
-        return f"https://{HOST}/_/PlayStoreUi/data/batchexecute?hl={lang}&gl={country}"
 
 
 def review_filter(params: dict[str, Any]):
@@ -96,7 +91,7 @@ class GooglePlayReviews(_PlayBase):
         page_size = int(self.params.get("count", 200))
         token = None
         while True:
-            self.http.before_request(self._reviews_url())
+            self.http.throttle(HOST)    # not robots-checked: see _PlayBase
             if token is None:
                 rows, token = gps.reviews(self.params["app_id"], lang=lang, country=country,
                                           sort=gps.Sort.NEWEST, count=page_size)
