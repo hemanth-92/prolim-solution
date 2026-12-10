@@ -441,3 +441,50 @@ def test_runner_reports_empty_and_disallowed_sources(tmp_path):
     assert [(r.status, r.warning) for r in summary.results] == [
         ("ok", "source returned nothing"), ("skipped", "robots.txt disallows it")]
     assert summary.failed == [] and state.get("acme", HEALTH_KEY) == {"e": [0]}
+
+
+# ---- reading responses -----------------------------------------------------------------
+
+class _Streamed:
+    """A streamed response whose body never ends."""
+
+    def __init__(self):
+        self.read = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def raise_for_status(self):
+        pass
+
+    def iter_content(self, size):
+        while True:
+            self.read += size
+            yield b"x" * size
+
+
+def test_get_bytes_stops_reading_past_the_limit(monkeypatch):
+    from ci_scraper.errors import ResponseTooLarge
+
+    http = HttpClient("ci-scraper/0.1", rate_limit_seconds=0, respect_robots=False)
+    resp = _Streamed()
+    monkeypatch.setattr(http.session, "get", lambda url, **kw: kw.get("stream") and resp)
+    with pytest.raises(ResponseTooLarge, match="larger than 0.1 MB"):
+        http.get_bytes("https://big.example/sitemap.xml", 100_000)
+    assert resp.read < 200_000                          # stopped soon after the limit
+
+    monkeypatch.setattr(http.session, "get", lambda url, **kw: _Body(b"abc"))
+    assert http.get_bytes("https://small.example/sitemap.xml", 100) == b"abc"
+    http.close()
+
+
+class _Body(_Streamed):
+    def __init__(self, body):
+        self.body = body
+
+    def iter_content(self, size):
+        yield from (self.body[i:i + size] for i in range(0, len(self.body), size))
+

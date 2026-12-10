@@ -12,7 +12,7 @@ from protego import Protego
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from ci_scraper.errors import RobotsDisallowed, SiteRefused
+from ci_scraper.errors import ResponseTooLarge, RobotsDisallowed, SiteRefused
 
 log = logging.getLogger(__name__)
 
@@ -137,3 +137,16 @@ class HttpClient:
         resp = (self.session if retry else self._once).get(url, timeout=kwargs.pop("timeout", self.timeout), **kwargs)
         resp.raise_for_status()
         return resp
+
+    def get_bytes(self, url: str, max_bytes: int, **kwargs) -> bytes:
+        """The body of ``url``, read in chunks; raises ResponseTooLarge past ``max_bytes``, so a
+        huge or endless response is never held in memory. Counts the bytes after HTTP
+        decompression (Content-Encoding), so a small compressed body cannot expand unchecked."""
+        with self.get(url, stream=True, **kwargs) as resp:
+            chunks, size = [], 0
+            for chunk in resp.iter_content(1 << 16):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise ResponseTooLarge(f"{url} is larger than {max_bytes / 1e6:g} MB")
+                chunks.append(chunk)
+        return b"".join(chunks)
