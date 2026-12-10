@@ -41,22 +41,44 @@ class HttpClient:
         self.timeout = timeout
         self.rate_limit_seconds = rate_limit_seconds
         self.respect_robots = respect_robots
-        self.session = requests.Session()
-        self.session.headers.update(
-            {"User-Agent": user_agent, "Accept-Language": "en;q=0.9,*;q=0.5"}
-        )
-        retry = Retry(
-            total=retries,
-            backoff_factor=1.5,
-            status_forcelist=(429, 500, 502, 503, 504),
-            allowed_methods=frozenset({"GET", "HEAD"}),
-            respect_retry_after_header=True,
-        )
-        adapter = HTTPAdapter(max_retries=retry)
-        self.session.mount("http://", adapter)
-        self.session.mount("https://", adapter)
-        self._once = requests.Session()   # no retries: for optional pages
-        self._once.headers.update(self.session.headers)
+        self.retries = retries
+        self.headers = {"User-Agent": user_agent, "Accept-Language": "en;q=0.9,*;q=0.5"}
+        # requests does not promise a Session is thread-safe, and news articles are read by
+        # several threads at once (news.fetch_articles): each thread gets its own sessions.
+        self._local = threading.local()
+        self._sessions: list[requests.Session] = []
+        self._sessions_lock = threading.Lock()
+
+    def _new_session(self, *, retry: bool) -> requests.Session:
+        session = requests.Session()
+        session.headers.update(self.headers)
+        if retry:
+            adapter = HTTPAdapter(max_retries=Retry(
+                total=self.retries,
+                backoff_factor=1.5,
+                status_forcelist=(429, 500, 502, 503, 504),
+                allowed_methods=frozenset({"GET", "HEAD"}),
+                respect_retry_after_header=True,
+            ))
+            session.mount("http://", adapter)
+            session.mount("https://", adapter)
+        with self._sessions_lock:
+            self._sessions.append(session)
+        return session
+
+    @property
+    def session(self) -> requests.Session:
+        """This thread's session, with retries."""
+        if getattr(self._local, "session", None) is None:
+            self._local.session = self._new_session(retry=True)
+        return self._local.session
+
+    @property
+    def _once(self) -> requests.Session:
+        """This thread's session without retries: for optional pages."""
+        if getattr(self._local, "once", None) is None:
+            self._local.once = self._new_session(retry=False)
+        return self._local.once
 
     # -- robots.txt ---------------------------------------------------------
     def allowed(self, url: str) -> bool:
@@ -129,8 +151,11 @@ class HttpClient:
         self._throttle(urlsplit(url).netloc)
 
     def close(self) -> None:
-        self.session.close()
-        self._once.close()
+        with self._sessions_lock:
+            sessions, self._sessions = self._sessions, []
+        for session in sessions:
+            session.close()
+        self._local = threading.local()
 
     def get(self, url: str, *, retry: bool = True, **kwargs) -> requests.Response:
         self.before_request(url)

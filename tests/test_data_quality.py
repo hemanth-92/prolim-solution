@@ -488,3 +488,24 @@ class _Body(_Streamed):
     def iter_content(self, size):
         yield from (self.body[i:i + size] for i in range(0, len(self.body), size))
 
+
+def test_each_thread_gets_its_own_sessions_and_close_closes_them_all(monkeypatch):
+    import threading
+
+    http = HttpClient("ci-scraper/0.1", rate_limit_seconds=0)
+    mine = http.session
+    assert http.session is mine and http._once is not mine
+    theirs = []
+    t = threading.Thread(target=lambda: theirs.append((http.session, http._once)))
+    t.start()
+    t.join()
+    assert theirs[0][0] is not mine and theirs[0][1] is not http._once
+    assert theirs[0][0].headers["User-Agent"] == "ci-scraper/0.1"
+    assert theirs[0][0].get_adapter("https://x.example").max_retries.total == 3    # retries in every thread
+
+    closed = []
+    for s in (mine, http._once, *theirs[0]):
+        monkeypatch.setattr(s, "close", lambda s=s: closed.append(s))
+    http.close()
+    assert len(closed) == 4
+    assert http.session is not mine                     # a new one if the client is used again
