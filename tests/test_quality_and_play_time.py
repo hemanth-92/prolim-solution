@@ -104,13 +104,49 @@ def test_play_reviews_watermark_handles_legacy_naive_state(monkeypatch):
     monkeypatch.setattr(google_play, "_gps", lambda: fake)
 
     # State written by the old code: naive local string, equal to `base`.
-    conn = make(cfg(auto_sources={}), "play_reviews_acme", FakeHttp(None),
+    conn = make(cfg(auto_sources={"play_reviews": True}), "play_reviews_acme", FakeHttp(None),
                 state={"last_review_at": base.isoformat()})
     out = list(conn.fetch())
 
     assert [r.record_key for r in out] == ["new"]
     assert out[0].payload["reviewed_at"].endswith("+00:00")
     assert conn.new_state["last_review_at"] == out[0].payload["reviewed_at"]
+
+
+
+PLAY_ROBOTS = """User-Agent: *
+Allow: /store/devices
+Disallow: /_
+Disallow: /store/getreviews
+"""   # the lines of play.google.com/robots.txt that decide these addresses (2026-12-10)
+
+
+def test_play_checks_robots_txt_before_each_request(monkeypatch):
+    from protego import Protego
+
+    from ci_scraper.errors import RobotsDisallowed
+    from ci_scraper.http import HttpClient
+
+    monkeypatch.setattr(HttpClient, "_robots_cache", {"https://play.google.com": Protego.parse(PLAY_ROBOTS)})
+    asked = []
+    fake = SimpleNamespace(reviews=lambda *a, **k: asked.append("reviews") or ([], None),
+                           app=lambda *a, **k: asked.append("app") or {"title": "Acme"},
+                           Sort=SimpleNamespace(NEWEST=1))
+    monkeypatch.setattr(google_play, "_gps", lambda: fake)
+    c = cfg(auto_sources={"play_reviews": True})
+    http = HttpClient("ci-scraper/0.1", rate_limit_seconds=0)
+
+    with pytest.raises(RobotsDisallowed, match="/_/PlayStoreUi/data/batchexecute"):
+        list(make(c, "play_reviews_acme", http).fetch())
+    assert asked == []                                     # the library was never called
+
+    [listing] = list(make(c, "play_app_acme", http).fetch())
+    assert asked == ["app"] and listing.payload["title"] == "Acme"
+
+    http.respect_robots = False                            # a source that opts out is not checked
+    list(make(c, "play_reviews_acme", http).fetch())
+    assert asked == ["app", "reviews"]
+    http.close()
 
 
 # ---- Google Trends ----------------------------------------------------------------------
@@ -207,7 +243,7 @@ def test_play_backfill_pages_back_to_cutoff_ignoring_watermark(monkeypatch):
     pages = [_rows(now, [1, 30], "a"), _rows(now, [90, 170], "b"), _rows(now, [200, 300], "c")]
     fake, calls = _fake_play(pages)
     monkeypatch.setattr(google_play, "_gps", lambda: fake)
-    c = cfg(auto_sources={"review_days": 183})
+    c = cfg(auto_sources={"play_reviews": True, "review_days": 183})
     assert source(c, "play_reviews_acme").params["days"] == 183
     # An old watermark from the pre-window code must not block the backfill.
     conn = make(c, "play_reviews_acme", FakeHttp(None),
@@ -229,7 +265,7 @@ def test_play_backfill_cap_retries_next_run(monkeypatch):
     now = datetime.now(timezone.utc)
     fake, _ = _fake_play([_rows(now, [1, 2, 3], "a")])
     monkeypatch.setattr(google_play, "_gps", lambda: fake)
-    c = cfg(auto_sources={"review_days": 183, "review_max": 2})
+    c = cfg(auto_sources={"play_reviews": True, "review_days": 183, "review_max": 2})
     conn = make(c, "play_reviews_acme", FakeHttp(None))
     assert len(list(conn.fetch())) == 2
     assert conn.new_state["covered_since"] is None  # window not reached: backfill again next run
@@ -262,7 +298,7 @@ def test_play_review_keywords_keep_matching_reviews_but_move_watermark(monkeypat
     rows[2]["content"] = "set-top box keeps rebooting"
     fake, _ = _fake_play([rows])
     monkeypatch.setattr(google_play, "_gps", lambda: fake)
-    c = cfg(auto_sources={"review_days": 183, "review_max": 3, "app_store_reviews": True},
+    c = cfg(auto_sources={"play_reviews": True, "review_days": 183, "review_max": 3, "app_store_reviews": True},
             competitors=[{"id": "acme", "name": "Acme", "apps": {"google_play": "com.acme", "app_store": "111"},
                           "review_keywords": ["DTH", "set-top box"]}])
     s = source(c, "play_reviews_acme")

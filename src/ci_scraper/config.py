@@ -118,9 +118,11 @@ class AutoSources(_Strict):
     news_timespan: str = "7d"
     news_source_country: str | None = None   # gdelt_news only: country name, e.g. "india"
     news_source_lang: str | None = None      # gdelt_news only: e.g. "english"
-    store_reviews: bool = True          # reviews for every app id listed
-    # App Store reviews too. Off: Apple's robots.txt disallows the reviews feed, so with
-    # respect_robots on the source is skipped (and flagged) on every run.
+    store_reviews: bool = True          # reviews for every app id listed, from the stores turned on below
+    # Both off: Google Play's robots.txt disallows the address reviews are read from
+    # ("/_/PlayStoreUi/..."), and Apple's disallows the reviews feed, so with respect_robots
+    # on such a source is skipped (and flagged) on every run.
+    play_reviews: bool = False
     app_store_reviews: bool = False
     review_languages: list[str] = []    # extra Play review languages besides client.language, e.g. [hi, ta]
     store_stats: bool = True            # daily listing snapshot, both stores
@@ -196,7 +198,7 @@ class ClientConfig(_Strict):
                 for kw in c.keywords or [c.name]:
                     news(c.id, kw, c.require_keywords, c.exclude_keywords)
             play, ios = c.apps.get("google_play"), c.apps.get("app_store")
-            if a.store_reviews and play:
+            if a.store_reviews and a.play_reviews and play:
                 # Play returns reviews of one language at a time, so each language is a source.
                 extra = [lang for lang in a.review_languages if lang.lower() != self.client.language.lower()]
                 for lang in [None, *extra]:

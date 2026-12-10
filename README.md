@@ -1,6 +1,6 @@
 # ci-scraper: competitive intelligence on Snowflake
 
-Collects public data about a client's competitors (news, app-store reviews and listings, pricing pages
+Collects public data about a client's competitors (news, app-store listings, pricing pages
 and their history, new product pages, search interest), lands it in Snowflake, scores it with
 Cortex AI and shows it in a Streamlit-in-Snowflake dashboard. Each client is one YAML file;
 nothing in the code is specific to a client or an industry.
@@ -75,5 +75,7 @@ dependencies in `pyproject.toml`, run `uv lock` and commit `uv.lock` with it (CI
 
 The scraper reads only public pages and respects robots.txt: a disallowed page is skipped, a site
 whose robots.txt answers 401/403 is treated as refusing automated access, and one whose robots.txt
-cannot be read is skipped for that run. Bot checks (Cloudflare, Sucuri, ...) are never solved or
-bypassed. Requests to each site are rate-limited. Reviewer names are never stored.
+cannot be read is skipped for that run. Both app stores' robots.txt disallow the addresses their
+reviews are read from, so store reviews are off by default (`auto_sources.play_reviews`,
+`app_store_reviews`); listings are allowed and collected. Bot checks (Cloudflare, Sucuri, ...) are
+never solved or bypassed. Requests to each site are rate-limited. Reviewer names are never stored.

@@ -404,7 +404,7 @@ def test_app_store_listing_stats():
 
 
 def test_extra_review_languages_become_sources():
-    c = cfg(auto_sources={"review_languages": ["en", "hi"]})
+    c = cfg(auto_sources={"play_reviews": True, "review_languages": ["en", "hi"]})
     assert source(c, "play_reviews_acme_hi").params["language"] == "hi"
     assert not [s for s in c.sources if s.id == "play_reviews_acme_en"]     # already the default source
 
