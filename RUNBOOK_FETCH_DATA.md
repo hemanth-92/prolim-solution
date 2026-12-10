@@ -160,7 +160,7 @@ Leaving out `--frequency` runs both.
 ci-scraper sf-load --client dishtv        # loads every file in data/out/dishtv not yet loaded
 ```
 
-Files already loaded are skipped, so re-running is safe, and a Snowflake outage never loses scraped data: load later. Also syncs the competitor list and the client's taxonomy.
+Files already loaded are skipped, so re-running is safe, and a Snowflake outage never loses scraped data: load later. If a run of the client is still going, the load waits for it to finish, so it never loads a half-written file. Also syncs the competitor list and the client's taxonomy.
 
 Alternatively, `ci-scraper run --client dishtv --snowflake` writes to Snowflake during the run.
 
