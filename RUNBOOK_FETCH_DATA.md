@@ -170,8 +170,10 @@ Alternatively, `ci-scraper run --client dishtv --snowflake` writes to Snowflake 
 ci-scraper sf-enrich                      # Cortex: sentiment, topics, price extraction, weekly summaries, brief + SWOT
 ci-scraper sf-enrich --max-rows 5000      # raise the per-step cap when catching up on a backlog
 ci-scraper sf-enrich --no-insights        # skip the market brief / SWOT
-ci-scraper sf-check                       # 22 checks: PASS / WARN / FAIL
+ci-scraper sf-check                       # 22 checks: PASS / WARN / FAIL / ERROR
 ```
+
+A check that cannot run (`ERROR`, e.g. a view it reads is missing) counts as failed when its severity is `error`.
 
 `--max-rows` (default 2000 per step per run) is the cost guard. A large backfill is enriched over several runs.
 

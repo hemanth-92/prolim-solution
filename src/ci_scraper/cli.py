@@ -163,16 +163,16 @@ def _run_checks(conn, checks_dir: Path) -> int:
         persist_results(conn, results)
     except Exception as e:  # noqa: BLE001 - reporting must not fail the checks
         logging.warning("Could not store check results in RAW.QUALITY_RESULTS: %s", e)
-    worst = 0
     for r in results:
         print(f"  {r.status:<5} {r.check.name:<40} {r.message}")
-        if r.status == "FAIL":
-            worst = 1
+    passed = sum(r.status == "PASS" for r in results)
     failed = sum(r.status == "FAIL" for r in results)
     warned = sum(r.status == "WARN" for r in results)
-    print(f"  {len(results)} checks: {len(results) - failed - warned} passed, "
-          f"{warned} warning(s), {failed} failed")
-    return worst
+    errored = [r for r in results if r.status == "ERROR"]
+    print(f"  {len(results)} checks: {passed} passed, {warned} warning(s), {failed} failed"
+          + (f", {len(errored)} could not run" if errored else ""))
+    # A check that could not run proves nothing, so it counts as failing at its own severity.
+    return int(failed > 0 or any(r.check.severity == "error" for r in errored))
 
 
 def cmd_sf_enrich(args) -> int:
