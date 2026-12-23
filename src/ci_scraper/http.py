@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from protego import Protego
@@ -15,6 +15,8 @@ from urllib3.util.retry import Retry
 from ci_scraper.errors import ResponseTooLarge, RobotsDisallowed, SiteRefused
 
 log = logging.getLogger(__name__)
+
+MAX_REDIRECTS = 10
 
 
 class HttpClient:
@@ -143,7 +145,7 @@ class HttpClient:
             parts = urlsplit(url)
             rules = self._robots_cache.get(f"{parts.scheme}://{parts.netloc}")
             if rules is False:
-                raise SiteRefused(f"{parts.netloc} refuses automated access (robots.txt answered 401/403)")
+                raise SiteRefused(f"{parts.netloc} refuses automated access (robots.txt answered 401/403)", url)
             if isinstance(rules, str):
                 raise RobotsDisallowed(f"{parts.netloc}/robots.txt could not be read ({rules}); "
                                        "nothing is fetched from the site until it can be")
@@ -158,10 +160,21 @@ class HttpClient:
         self._local = threading.local()
 
     def get(self, url: str, *, retry: bool = True, **kwargs) -> requests.Response:
-        self.before_request(url)
-        resp = (self.session if retry else self._once).get(url, timeout=kwargs.pop("timeout", self.timeout), **kwargs)
-        resp.raise_for_status()
-        return resp
+        """Redirects are followed one at a time, so robots.txt and the rate limit of every address
+        on the way apply, not only those of the first one."""
+        session = self.session if retry else self._once
+        kwargs.setdefault("timeout", self.timeout)
+        for _ in range(MAX_REDIRECTS + 1):
+            self.before_request(url)
+            resp = session.get(url, allow_redirects=False, **kwargs)
+            target = session.get_redirect_target(resp)
+            if target is None:
+                resp.raise_for_status()
+                return resp
+            resp.close()
+            url = urljoin(resp.url, target)
+            kwargs.pop("params", None)       # the new address is complete
+        raise requests.TooManyRedirects(f"more than {MAX_REDIRECTS} redirects, the last to {url}")
 
     def get_bytes(self, url: str, max_bytes: int, **kwargs) -> bytes:
         """The body of ``url``, read in chunks; raises ResponseTooLarge past ``max_bytes``, so a
